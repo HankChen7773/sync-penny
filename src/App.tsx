@@ -7,10 +7,8 @@ import {
 } from './google/gis'
 import {
   appendTransactionsToSheet,
-  createSyncPennySpreadsheet,
   fetchTransactionsFromSheet,
   findOrCreateSyncPennySpreadsheet,
-  verifySpreadsheetAccess,
 } from './google/sheets'
 import {
   loadSyncConfig,
@@ -146,70 +144,6 @@ function App() {
     setNotice({ kind: 'info', text: '已清除本次登入工作階段' })
   }
 
-  const handleCreateSpreadsheet = async () => {
-    if (!authSession || !isAuthValid) {
-      setNotice({ kind: 'error', text: '請先完成 Google 登入授權' })
-      return
-    }
-    setBusy(true)
-    setNotice(null)
-    try {
-      const created = await createSyncPennySpreadsheet(
-        authSession.accessToken,
-        'SyncPenny 帳本',
-        config.sheetName || 'Transactions',
-      )
-      updateConfig({
-        spreadsheetId: created.spreadsheetId,
-        spreadsheetTitle: created.spreadsheetTitle,
-        sheetName: created.sheetName,
-      })
-      setNotice({
-        kind: 'success',
-        text: `已建立專屬試算表「${created.spreadsheetTitle}」，現在可以開始記帳並同步！`,
-      })
-    } catch (err) {
-      setNotice({
-        kind: 'error',
-        text: err instanceof Error ? err.message : '建立試算表失敗',
-      })
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const handleVerifySpreadsheet = async () => {
-    if (!authSession || !isAuthValid) {
-      setNotice({ kind: 'error', text: '請先完成 Google 登入授權' })
-      return
-    }
-    if (!config.spreadsheetId.trim()) {
-      setNotice({ kind: 'error', text: '請先輸入試算表 ID' })
-      return
-    }
-    setBusy(true)
-    setNotice(null)
-    try {
-      const result = await verifySpreadsheetAccess(
-        authSession.accessToken,
-        config.spreadsheetId.trim(),
-        config.sheetName.trim() || 'Transactions',
-      )
-      updateConfig({ spreadsheetTitle: result.spreadsheetTitle })
-      setNotice({
-        kind: 'success',
-        text: `連線成功！試算表名稱：${result.spreadsheetTitle}`,
-      })
-    } catch (err) {
-      setNotice({
-        kind: 'error',
-        text: err instanceof Error ? err.message : '試算表連線測試失敗',
-      })
-    } finally {
-      setBusy(false)
-    }
-  }
-
   const syncPendingToGoogle = async (targetList?: Transaction[]) => {
     const list = targetList ?? transactions
     const pending = list.filter((t) => !t.synced)
@@ -251,13 +185,15 @@ function App() {
     }
   }
 
-  const handlePullFromSheet = async () => {
+  const pullFromSheet = async (silent = false) => {
     if (!authSession || !isAuthValid || !config.spreadsheetId.trim()) {
-      setNotice({ kind: 'error', text: '請先登入 Google 並設定試算表' })
+      if (!silent) {
+        setNotice({ kind: 'error', text: '請先登入 Google 並設定試算表' })
+      }
       return
     }
     setBusy(true)
-    setNotice(null)
+    if (!silent) setNotice(null)
     try {
       const remote = await fetchTransactionsFromSheet(
         authSession.accessToken,
@@ -268,7 +204,9 @@ function App() {
       const localPendingOnly = transactions.filter((t) => !t.synced && !remoteIds.has(t.id))
       const merged = [...localPendingOnly, ...remote.reverse()]
       updateTransactions(merged)
-      setNotice({ kind: 'success', text: `已從 Google Sheet 讀取 ${remote.length} 筆紀錄` })
+      if (!silent) {
+        setNotice({ kind: 'success', text: `已從 Google Sheet 讀取 ${remote.length} 筆紀錄` })
+      }
     } catch (err) {
       setNotice({
         kind: 'error',
@@ -276,6 +214,13 @@ function App() {
       })
     } finally {
       setBusy(false)
+    }
+  }
+
+  const handleSelectTab = (nextTab: Tab) => {
+    setTab(nextTab)
+    if (nextTab === 'list' && isAuthValid && isSheetConfigured) {
+      void pullFromSheet(true)
     }
   }
 
@@ -491,9 +436,9 @@ function App() {
                   type="button"
                   className="btn btn-outline btn-sm"
                   disabled={busy}
-                  onClick={handlePullFromSheet}
+                  onClick={() => pullFromSheet(false)}
                 >
-                  從 Google Sheet 重新讀取
+                  {busy ? '讀取中...' : '從 Google Sheet 重新讀取'}
                 </button>
               )}
             </div>
@@ -575,68 +520,6 @@ function App() {
               </a>
             </div>
           )}
-
-          <details>
-            <summary className="helper" style={{ cursor: 'pointer', fontWeight: 600 }}>
-              進階設定（選用：手動指定試算表或自訂 Client ID）
-            </summary>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginTop: '12px' }}>
-              <div className="field">
-                <label htmlFor="client-id">Google OAuth Client ID</label>
-                <input
-                  id="client-id"
-                  className="input"
-                  type="text"
-                  placeholder="xxxxxx.apps.googleusercontent.com"
-                  value={config.clientId}
-                  onChange={(e) => updateConfig({ clientId: e.target.value })}
-                />
-              </div>
-
-              <div className="row-2">
-                <div className="field">
-                  <label htmlFor="sheet-id">試算表 ID</label>
-                  <input
-                    id="sheet-id"
-                    className="input"
-                    type="text"
-                    placeholder="自動建立或手動貼上"
-                    value={config.spreadsheetId}
-                    onChange={(e) => updateConfig({ spreadsheetId: e.target.value })}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="sheet-name">工作表分頁名稱</label>
-                  <input
-                    id="sheet-name"
-                    className="input"
-                    type="text"
-                    value={config.sheetName}
-                    onChange={(e) => updateConfig({ sheetName: e.target.value })}
-                  />
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="btn btn-outline btn-sm"
-                  disabled={busy || !isAuthValid}
-                  onClick={handleCreateSpreadsheet}
-                >
-                  另建新試算表
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  disabled={busy || !isAuthValid || !config.spreadsheetId.trim()}
-                  onClick={handleVerifySpreadsheet}
-                >
-                  測試試算表連線
-                </button>
-              </div>
-            </div>
-          </details>
         </section>
       )}
 
@@ -645,21 +528,21 @@ function App() {
           <button
             type="button"
             className={`nav-btn ${tab === 'add' ? 'active' : ''}`}
-            onClick={() => setTab('add')}
+            onClick={() => handleSelectTab('add')}
           >
             記帳
           </button>
           <button
             type="button"
             className={`nav-btn ${tab === 'list' ? 'active' : ''}`}
-            onClick={() => setTab('list')}
+            onClick={() => handleSelectTab('list')}
           >
             明細 ({transactions.length})
           </button>
           <button
             type="button"
             className={`nav-btn ${tab === 'settings' ? 'active' : ''}`}
-            onClick={() => setTab('settings')}
+            onClick={() => handleSelectTab('settings')}
           >
             設定
           </button>
