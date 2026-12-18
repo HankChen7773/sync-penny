@@ -1,4 +1,4 @@
-export type TransactionType = 'expense' | 'income'
+export type TransactionType = 'expense' | 'income' | 'transfer'
 
 export type AccountType = 'cash' | 'bank' | 'ewallet' | 'credit'
 
@@ -19,6 +19,7 @@ export interface Transaction {
   category: string
   amount: number
   accountId: string
+  toAccountId?: string
   note: string
   createdAt: string
   synced: boolean
@@ -86,4 +87,11 @@ export const INCOME_CATEGORIES = [
   '投資',
   '兼職',
   '其他',
+] as const
+
+export const TRANSFER_CATEGORIES = [
+  '帳戶轉帳',
+  '信用卡繳款',
+  '提款 / 存款',
+  '資金調撥',
 ] as const

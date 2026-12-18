@@ -28,6 +28,7 @@ import {
   EXPENSE_CATEGORIES,
   INCOME_CATEGORIES,
   type SyncConfig,
+  TRANSFER_CATEGORIES,
   type Transaction,
   type TransactionType,
 } from './types'
@@ -67,6 +68,10 @@ function App() {
     const loaded = loadAccounts()
     return loaded.find((a) => !a.isArchived)?.id || DEFAULT_ACCOUNTS[0].id
   })
+  const [toAccountId, setToAccountId] = useState<string>(() => {
+    const loaded = loadAccounts().filter((a) => !a.isArchived)
+    return loaded[1]?.id || loaded[0]?.id || DEFAULT_ACCOUNTS[1].id
+  })
   const [note, setNote] = useState('')
 
   // New account form state
@@ -75,7 +80,12 @@ function App() {
   const [accInitialBalance, setAccInitialBalance] = useState('0')
   const [accNote, setAccNote] = useState('')
 
-  const categories = txType === 'expense' ? EXPENSE_CATEGORIES : INCOME_CATEGORIES
+  const categories =
+    txType === 'expense'
+      ? EXPENSE_CATEGORIES
+      : txType === 'income'
+        ? INCOME_CATEGORIES
+        : TRANSFER_CATEGORIES
   const activeAccounts = useMemo(() => accounts.filter((a) => !a.isArchived), [accounts])
   const accountNameMap = useMemo(
     () => new Map(accounts.map((a) => [a.id, a.name])),
@@ -104,7 +114,7 @@ function App() {
     for (const tx of transactions) {
       if (!tx.date.startsWith(currentMonthPrefix)) continue
       if (tx.type === 'expense') expense += tx.amount
-      else income += tx.amount
+      else if (tx.type === 'income') income += tx.amount
     }
     return { expense, income, net: income - expense }
   }, [transactions, currentMonthPrefix])
@@ -115,8 +125,15 @@ function App() {
       balances.set(acc.id, acc.initialBalance)
     }
     for (const tx of transactions) {
-      const prev = balances.get(tx.accountId) ?? 0
-      balances.set(tx.accountId, tx.type === 'income' ? prev + tx.amount : prev - tx.amount)
+      if (tx.type === 'transfer') {
+        balances.set(tx.accountId, (balances.get(tx.accountId) ?? 0) - tx.amount)
+        if (tx.toAccountId) {
+          balances.set(tx.toAccountId, (balances.get(tx.toAccountId) ?? 0) + tx.amount)
+        }
+      } else {
+        const prev = balances.get(tx.accountId) ?? 0
+        balances.set(tx.accountId, tx.type === 'income' ? prev + tx.amount : prev - tx.amount)
+      }
     }
     return balances
   }, [accounts, transactions])
@@ -141,7 +158,13 @@ function App() {
 
   const handleTypeChange = (nextType: TransactionType) => {
     setTxType(nextType)
-    setCategory(nextType === 'expense' ? EXPENSE_CATEGORIES[0] : INCOME_CATEGORIES[0])
+    setCategory(
+      nextType === 'expense'
+        ? EXPENSE_CATEGORIES[0]
+        : nextType === 'income'
+          ? INCOME_CATEGORIES[0]
+          : TRANSFER_CATEGORIES[0],
+    )
   }
 
   const handleGoogleSignIn = async () => {
@@ -317,13 +340,26 @@ function App() {
       return
     }
 
+    const sourceAccountId = accountId || activeAccounts[0]?.id || DEFAULT_ACCOUNTS[0].id
+    if (txType === 'transfer') {
+      if (!toAccountId) {
+        setNotice({ kind: 'error', text: '請選擇轉入帳戶' })
+        return
+      }
+      if (sourceAccountId === toAccountId) {
+        setNotice({ kind: 'error', text: '轉出帳戶與轉入帳戶不能相同' })
+        return
+      }
+    }
+
     const newTx: Transaction = {
       id: generateTransactionId(date, category),
       date,
       type: txType,
       category,
       amount: parsedAmount,
-      accountId: accountId || activeAccounts[0]?.id || DEFAULT_ACCOUNTS[0].id,
+      accountId: sourceAccountId,
+      toAccountId: txType === 'transfer' ? toAccountId : '',
       note: note.trim(),
       createdAt: new Date().toISOString(),
       synced: false,
@@ -462,6 +498,13 @@ function App() {
             >
               收入
             </button>
+            <button
+              type="button"
+              className={txType === 'transfer' ? 'active transfer' : ''}
+              onClick={() => handleTypeChange('transfer')}
+            >
+              轉帳
+            </button>
           </div>
 
           <div className="field">
@@ -498,7 +541,7 @@ function App() {
 
           <div className="row-2">
             <div className="field">
-              <label htmlFor="account">帳戶</label>
+              <label htmlFor="account">{txType === 'transfer' ? '轉出帳戶' : '帳戶'}</label>
               <select
                 id="account"
                 className="select"
@@ -512,6 +555,38 @@ function App() {
                 ))}
               </select>
             </div>
+            {txType === 'transfer' ? (
+              <div className="field">
+                <label htmlFor="to-account">轉入帳戶</label>
+                <select
+                  id="to-account"
+                  className="select"
+                  value={toAccountId}
+                  onChange={(e) => setToAccountId(e.target.value)}
+                >
+                  {activeAccounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <div className="field">
+                <label htmlFor="date">日期</label>
+                <input
+                  id="date"
+                  className="input"
+                  type="date"
+                  value={date}
+                  onChange={(e) => setDate(e.target.value)}
+                  required
+                />
+              </div>
+            )}
+          </div>
+
+          {txType === 'transfer' && (
             <div className="field">
               <label htmlFor="date">日期</label>
               <input
@@ -523,7 +598,7 @@ function App() {
                 required
               />
             </div>
-          </div>
+          )}
 
           <div className="field">
             <label htmlFor="note">備註（選填）</label>
@@ -606,13 +681,17 @@ function App() {
                         </span>
                       </div>
                       <div className="tx-meta">
-                        {tx.date} · {accountNameMap.get(tx.accountId) || tx.accountId}
+                        {tx.date} ·{' '}
+                        {tx.type === 'transfer'
+                          ? `${accountNameMap.get(tx.accountId) || tx.accountId} → ${accountNameMap.get(tx.toAccountId || '') || tx.toAccountId || ''}`
+                          : accountNameMap.get(tx.accountId) || tx.accountId}
                         {tx.note ? ` · ${tx.note}` : ''}
                       </div>
                     </div>
                     <div className="tx-right">
                       <span className={`tx-amount ${tx.type}`}>
-                        {tx.type === 'expense' ? '-' : '+'}${tx.amount.toLocaleString()}
+                        {tx.type === 'expense' ? '-' : tx.type === 'income' ? '+' : '⇄ '}
+                        ${tx.amount.toLocaleString()}
                       </span>
                     </div>
                   </div>

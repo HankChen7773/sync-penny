@@ -21,10 +21,12 @@ export function loadTransactions(): Transaction[] {
     return (parsed as Partial<Transaction>[]).map((tx) => ({
       id: tx.id || '',
       date: tx.date || '',
-      type: tx.type === 'income' ? 'income' : 'expense',
+      type:
+        tx.type === 'income' ? 'income' : tx.type === 'transfer' ? 'transfer' : 'expense',
       category: tx.category || '其他',
       amount: Number(tx.amount) || 0,
       accountId: tx.accountId || DEFAULT_ACCOUNTS[0].id,
+      toAccountId: tx.toAccountId || '',
       note: tx.note || '',
       createdAt: tx.createdAt || '',
       synced: Boolean(tx.synced),
