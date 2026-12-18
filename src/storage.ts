@@ -56,6 +56,7 @@ export function loadAccounts(): Account[] {
       return {
         id: acc.id || `ACC-${Date.now()}`,
         name: acc.name || '未命名帳戶',
+        parentId: acc.parentId || '',
         polarity,
         type: accType,
         initialBalance: Number(acc.initialBalance) || 0,

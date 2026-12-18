@@ -7,6 +7,7 @@ export type AccountPolarity = 'asset' | 'liability'
 export interface Account {
   id: string
   name: string
+  parentId?: string
   polarity: AccountPolarity
   type: AccountType
   initialBalance: number

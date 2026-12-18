@@ -26,6 +26,7 @@ export const SHEET_HEADERS = [
 export const ACCOUNT_HEADERS = [
   'ID',
   '帳戶名稱',
+  '上層帳戶',
   '正負項',
   '類型',
   '期初餘額',
@@ -218,7 +219,7 @@ export async function syncAccountsToSheet(
 ): Promise<void> {
   await ensureSheetTabExists(accessToken, spreadsheetId, accountsSheetName)
 
-  const clearRange = `${accountsSheetName}!A:H`
+  const clearRange = `${accountsSheetName}!A:I`
   await parseGoogleResponse(
     await fetch(
       `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(clearRange)}:clear`,
@@ -236,6 +237,7 @@ export async function syncAccountsToSheet(
     ...accounts.map((acc) => [
       acc.id,
       acc.name,
+      acc.parentId || '',
       acc.polarity === 'liability' ? '負項' : '正項',
       acc.type,
       acc.initialBalance,
@@ -245,7 +247,7 @@ export async function syncAccountsToSheet(
     ]),
   ]
 
-  const range = `${accountsSheetName}!A1:H${rows.length}`
+  const range = `${accountsSheetName}!A1:I${rows.length}`
   await parseGoogleResponse(
     await fetch(
       `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
@@ -271,7 +273,7 @@ export async function fetchAccountsFromSheet(
   accountsSheetName: string,
 ): Promise<Account[]> {
   await ensureSheetTabExists(accessToken, spreadsheetId, accountsSheetName)
-  const range = `${accountsSheetName}!A2:H`
+  const range = `${accountsSheetName}!A2:I`
   const res = await fetch(
     `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
     {
@@ -286,15 +288,32 @@ export async function fetchAccountsFromSheet(
   if (rows.length === 0) return []
 
   const validTypes = new Set<AccountType>(['cash', 'bank', 'ewallet', 'credit'])
+  const isPolarityMarker = (val?: string) =>
+    val === '正項' || val === '負項' || val === 'asset' || val === 'liability'
 
   return rows
     .filter((row) => row.length >= 2 && row[0]?.trim())
     .map((row): Account => {
-      const hasPolarityCol =
-        row[2] === '正項' ||
-        row[2] === '負項' ||
-        row[2] === 'asset' ||
-        row[2] === 'liability'
+      const hasParentCol = isPolarityMarker(row[3])
+      if (hasParentCol) {
+        const rawType = row[4] || 'cash'
+        const type = validTypes.has(rawType as AccountType) ? (rawType as AccountType) : 'cash'
+        const polarity: AccountPolarity =
+          row[3] === '負項' || row[3] === 'liability' ? 'liability' : 'asset'
+        return {
+          id: row[0].trim(),
+          name: row[1]?.trim() || '未命名帳戶',
+          parentId: row[2]?.trim() || '',
+          polarity,
+          type,
+          initialBalance: Number(row[5]) || 0,
+          currency: row[6]?.trim() || 'TWD',
+          isArchived: String(row[7]).toUpperCase() === 'TRUE',
+          note: row[8] || '',
+        }
+      }
+
+      const hasPolarityCol = isPolarityMarker(row[2])
       const rawType = (hasPolarityCol ? row[3] : row[2]) || 'cash'
       const type = validTypes.has(rawType as AccountType) ? (rawType as AccountType) : 'cash'
       const polarity: AccountPolarity = hasPolarityCol
@@ -306,6 +325,7 @@ export async function fetchAccountsFromSheet(
       return {
         id: row[0].trim(),
         name: row[1]?.trim() || '未命名帳戶',
+        parentId: '',
         polarity,
         type,
         initialBalance: Number(hasPolarityCol ? row[4] : row[3]) || 0,

@@ -79,6 +79,7 @@ function App() {
 
   // New account form state
   const [accName, setAccName] = useState('')
+  const [accParentId, setAccParentId] = useState('')
   const [accType, setAccType] = useState<AccountType>('bank')
   const [accPolarity, setAccPolarity] = useState<AccountPolarity>('asset')
   const [accInitialBalance, setAccInitialBalance] = useState('0')
@@ -91,10 +92,35 @@ function App() {
         ? INCOME_CATEGORIES
         : TRANSFER_CATEGORIES
   const activeAccounts = useMemo(() => accounts.filter((a) => !a.isArchived), [accounts])
-  const accountNameMap = useMemo(
-    () => new Map(accounts.map((a) => [a.id, a.name])),
-    [accounts],
+  const parentAccounts = useMemo(
+    () => activeAccounts.filter((a) => !a.parentId),
+    [activeAccounts],
   )
+  const accountNameMap = useMemo(() => {
+    const rawMap = new Map(accounts.map((a) => [a.id, a]))
+    const displayMap = new Map<string, string>()
+    for (const acc of accounts) {
+      const parent = acc.parentId ? rawMap.get(acc.parentId) : undefined
+      displayMap.set(acc.id, parent ? `${parent.name} / ${acc.name}` : acc.name)
+    }
+    return displayMap
+  }, [accounts])
+  const orderedActiveAccounts = useMemo(() => {
+    const roots = activeAccounts.filter((a) => !a.parentId)
+    const result: Account[] = []
+    for (const root of roots) {
+      result.push(root)
+      for (const child of activeAccounts) {
+        if (child.parentId === root.id) result.push(child)
+      }
+    }
+    for (const acc of activeAccounts) {
+      if (acc.parentId && !roots.some((r) => r.id === acc.parentId)) {
+        result.push(acc)
+      }
+    }
+    return result
+  }, [activeAccounts])
 
   const isAuthValid = Boolean(authSession)
   const isSheetConfigured = Boolean(config.spreadsheetId.trim())
@@ -431,6 +457,7 @@ function App() {
     const newAcc: Account = {
       id: `ACC-${Date.now()}`,
       name: trimmedName,
+      parentId: accParentId,
       polarity: accPolarity,
       type: accType,
       initialBalance: Number.isFinite(parsedInitial) ? parsedInitial : 0,
@@ -442,6 +469,7 @@ function App() {
     const nextAccounts = [...accounts, newAcc]
     updateAccounts(nextAccounts)
     setAccName('')
+    setAccParentId('')
     setAccType('bank')
     setAccPolarity('asset')
     setAccInitialBalance('0')
@@ -567,9 +595,9 @@ function App() {
                 value={accountId}
                 onChange={(e) => setAccountId(e.target.value)}
               >
-                {activeAccounts.map((acc) => (
+                {orderedActiveAccounts.map((acc) => (
                   <option key={acc.id} value={acc.id}>
-                    {acc.name}
+                    {acc.parentId ? `↳ ${accountNameMap.get(acc.id)}` : acc.name}
                   </option>
                 ))}
               </select>
@@ -746,45 +774,120 @@ function App() {
           <section className="card">
             <h2 className="card-title">帳戶總覽 ({accounts.length})</h2>
             <div className="tx-list">
-              {accounts.map((acc) => {
-                const balance = accountBalances.get(acc.id) ?? acc.initialBalance
-                return (
-                  <div key={acc.id} className="tx-item">
-                    <div className="tx-left">
-                      <div className="tx-title">
-                        <span>{acc.name}</span>
-                        <span className={`badge ${acc.polarity === 'liability' ? 'pending' : 'synced'}`}>
-                          {ACCOUNT_POLARITY_LABELS[acc.polarity]}
-                        </span>
-                        <span className="badge synced">{ACCOUNT_TYPE_LABELS[acc.type]}</span>
-                        {acc.isArchived && <span className="badge pending">已封存</span>}
+              {accounts
+                .filter((acc) => !acc.parentId)
+                .map((parent) => {
+                  const children = accounts.filter((c) => c.parentId === parent.id)
+                  const ownBalance = accountBalances.get(parent.id) ?? parent.initialBalance
+                  const childrenTotal = children.reduce(
+                    (sum, c) => sum + (accountBalances.get(c.id) ?? c.initialBalance),
+                    0,
+                  )
+                  const physicalTotal = ownBalance + childrenTotal
+
+                  return (
+                    <div key={parent.id} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      <div className="tx-item">
+                        <div className="tx-left">
+                          <div className="tx-title">
+                            <span>{parent.name}</span>
+                            <span
+                              className={`badge ${parent.polarity === 'liability' ? 'pending' : 'synced'}`}
+                            >
+                              {ACCOUNT_POLARITY_LABELS[parent.polarity]}
+                            </span>
+                            <span className="badge synced">{ACCOUNT_TYPE_LABELS[parent.type]}</span>
+                            {parent.isArchived && <span className="badge pending">已封存</span>}
+                          </div>
+                          <div className="tx-meta">
+                            {children.length > 0
+                              ? `未分配 $${ownBalance.toLocaleString()} · 含 ${children.length} 個子帳戶`
+                              : `期初 $${parent.initialBalance.toLocaleString()} · ${parent.currency}`}
+                            {parent.note ? ` · ${parent.note}` : ''}
+                          </div>
+                        </div>
+                        <div className="tx-right">
+                          <span className={`tx-amount ${physicalTotal < 0 ? 'expense' : 'income'}`}>
+                            ${physicalTotal.toLocaleString()}
+                          </span>
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            disabled={busy}
+                            onClick={() => handleToggleArchiveAccount(parent)}
+                          >
+                            {parent.isArchived ? '啟用' : '封存'}
+                          </button>
+                        </div>
                       </div>
-                      <div className="tx-meta">
-                        期初 ${acc.initialBalance.toLocaleString()} · {acc.currency}
-                        {acc.note ? ` · ${acc.note}` : ''}
-                      </div>
+
+                      {children.map((child) => {
+                        const childBal = accountBalances.get(child.id) ?? child.initialBalance
+                        return (
+                          <div
+                            key={child.id}
+                            className="tx-item"
+                            style={{ marginLeft: '18px', borderLeft: '3px solid #94a3b8' }}
+                          >
+                            <div className="tx-left">
+                              <div className="tx-title">
+                                <span>↳ {child.name}</span>
+                                <span className="badge synced">子帳戶</span>
+                                {child.isArchived && <span className="badge pending">已封存</span>}
+                              </div>
+                              <div className="tx-meta">
+                                期初 ${child.initialBalance.toLocaleString()} · {child.currency}
+                                {child.note ? ` · ${child.note}` : ''}
+                              </div>
+                            </div>
+                            <div className="tx-right">
+                              <span className={`tx-amount ${childBal < 0 ? 'expense' : 'income'}`}>
+                                ${childBal.toLocaleString()}
+                              </span>
+                              <button
+                                type="button"
+                                className="btn btn-outline btn-sm"
+                                disabled={busy}
+                                onClick={() => handleToggleArchiveAccount(child)}
+                              >
+                                {child.isArchived ? '啟用' : '封存'}
+                              </button>
+                            </div>
+                          </div>
+                        )
+                      })}
                     </div>
-                    <div className="tx-right">
-                      <span className={`tx-amount ${balance < 0 ? 'expense' : 'income'}`}>
-                        ${balance.toLocaleString()}
-                      </span>
-                      <button
-                        type="button"
-                        className="btn btn-outline btn-sm"
-                        disabled={busy}
-                        onClick={() => handleToggleArchiveAccount(acc)}
-                      >
-                        {acc.isArchived ? '啟用' : '封存'}
-                      </button>
-                    </div>
-                  </div>
-                )
-              })}
+                  )
+                })}
             </div>
           </section>
 
           <form className="card" onSubmit={handleAddAccount}>
-            <h2 className="card-title">新增帳戶</h2>
+            <h2 className="card-title">新增帳戶 / 虛擬子帳戶</h2>
+            <div className="field">
+              <label htmlFor="acc-parent">上層主帳戶（選填，建立子帳戶用）</label>
+              <select
+                id="acc-parent"
+                className="select"
+                value={accParentId}
+                onChange={(e) => {
+                  const pid = e.target.value
+                  setAccParentId(pid)
+                  const parent = parentAccounts.find((p) => p.id === pid)
+                  if (parent) {
+                    setAccType(parent.type)
+                    setAccPolarity(parent.polarity)
+                  }
+                }}
+              >
+                <option value="">無（建立為主帳戶）</option>
+                {parentAccounts.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}（{ACCOUNT_POLARITY_LABELS[p.polarity]}）
+                  </option>
+                ))}
+              </select>
+            </div>
             <div className="row-2">
               <div className="field">
                 <label htmlFor="acc-name">帳戶名稱</label>
