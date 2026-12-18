@@ -19,7 +19,6 @@ export interface Transaction {
   category: string
   amount: number
   accountId: string
-  paymentMethod: string
   note: string
   createdAt: string
   synced: boolean
@@ -87,12 +86,4 @@ export const INCOME_CATEGORIES = [
   '投資',
   '兼職',
   '其他',
-] as const
-
-export const PAYMENT_METHODS = [
-  '現金',
-  '信用卡',
-  '行動支付',
-  '轉帳',
-  '悠遊卡 / 一卡通',
 ] as const

@@ -16,7 +16,6 @@ export const SHEET_HEADERS = [
   '分類',
   '金額',
   '帳戶',
-  '付款方式',
   '備註',
   '建立時間',
 ]
@@ -307,7 +306,7 @@ export async function appendTransactionsToSheet(
 ): Promise<void> {
   if (transactions.length === 0) return
 
-  const range = `${sheetName}!A:I`
+  const range = `${sheetName}!A:H`
   const values = transactions.map((tx) => [
     tx.id,
     tx.date,
@@ -315,7 +314,6 @@ export async function appendTransactionsToSheet(
     tx.category,
     tx.amount,
     tx.accountId,
-    tx.paymentMethod,
     tx.note,
     tx.createdAt,
   ])
@@ -362,17 +360,16 @@ export async function fetchTransactionsFromSheet(
     .map((row): Transaction => {
       const rawType = row[2] ?? ''
       const type: TransactionType = rawType === '收入' || rawType === 'income' ? 'income' : 'expense'
-      const hasAccountColumn = row.length >= 9
+      const hasLegacyPaymentCol = row.length >= 9
       return {
         id: row[0] || '',
         date: row[1] || '',
         type,
         category: row[3] || '其他',
         amount: Number(row[4]) || 0,
-        accountId: hasAccountColumn ? row[5] || DEFAULT_ACCOUNTS[0].id : DEFAULT_ACCOUNTS[0].id,
-        paymentMethod: hasAccountColumn ? row[6] || '現金' : row[5] || '現金',
-        note: hasAccountColumn ? row[7] || '' : row[6] || '',
-        createdAt: hasAccountColumn ? row[8] || '' : row[7] || '',
+        accountId: row[5] || DEFAULT_ACCOUNTS[0].id,
+        note: hasLegacyPaymentCol ? row[7] || '' : row[6] || '',
+        createdAt: hasLegacyPaymentCol ? row[8] || '' : row[7] || '',
         synced: true,
       }
     })

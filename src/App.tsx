@@ -27,7 +27,6 @@ import {
   DEFAULT_ACCOUNTS,
   EXPENSE_CATEGORIES,
   INCOME_CATEGORIES,
-  PAYMENT_METHODS,
   type SyncConfig,
   type Transaction,
   type TransactionType,
@@ -68,7 +67,6 @@ function App() {
     const loaded = loadAccounts()
     return loaded.find((a) => !a.isArchived)?.id || DEFAULT_ACCOUNTS[0].id
   })
-  const [paymentMethod, setPaymentMethod] = useState<string>(PAYMENT_METHODS[0])
   const [note, setNote] = useState('')
 
   // New account form state
@@ -326,7 +324,6 @@ function App() {
       category,
       amount: parsedAmount,
       accountId: accountId || activeAccounts[0]?.id || DEFAULT_ACCOUNTS[0].id,
-      paymentMethod,
       note: note.trim(),
       createdAt: new Date().toISOString(),
       synced: false,
@@ -516,24 +513,6 @@ function App() {
               </select>
             </div>
             <div className="field">
-              <label htmlFor="payment">付款方式</label>
-              <select
-                id="payment"
-                className="select"
-                value={paymentMethod}
-                onChange={(e) => setPaymentMethod(e.target.value)}
-              >
-                {PAYMENT_METHODS.map((pm) => (
-                  <option key={pm} value={pm}>
-                    {pm}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="row-2">
-            <div className="field">
               <label htmlFor="date">日期</label>
               <input
                 id="date"
@@ -544,18 +523,19 @@ function App() {
                 required
               />
             </div>
-            <div className="field">
-              <label htmlFor="note">備註（選填）</label>
-              <input
-                id="note"
-                className="input"
-                type="text"
-                maxLength={120}
-                placeholder="例如：午餐便當"
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-              />
-            </div>
+          </div>
+
+          <div className="field">
+            <label htmlFor="note">備註（選填）</label>
+            <input
+              id="note"
+              className="input"
+              type="text"
+              maxLength={120}
+              placeholder="例如：午餐便當"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+            />
           </div>
 
           <button type="submit" className="btn btn-primary" disabled={busy}>
@@ -626,7 +606,7 @@ function App() {
                         </span>
                       </div>
                       <div className="tx-meta">
-                        {tx.date} · {accountNameMap.get(tx.accountId) || tx.accountId} · {tx.paymentMethod}
+                        {tx.date} · {accountNameMap.get(tx.accountId) || tx.accountId}
                         {tx.note ? ` · ${tx.note}` : ''}
                       </div>
                     </div>

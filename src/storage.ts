@@ -25,7 +25,6 @@ export function loadTransactions(): Transaction[] {
       category: tx.category || '其他',
       amount: Number(tx.amount) || 0,
       accountId: tx.accountId || DEFAULT_ACCOUNTS[0].id,
-      paymentMethod: tx.paymentMethod || '現金',
       note: tx.note || '',
       createdAt: tx.createdAt || '',
       synced: Boolean(tx.synced),
