@@ -1,11 +1,24 @@
 export type TransactionType = 'expense' | 'income'
 
+export type AccountType = 'cash' | 'bank' | 'ewallet' | 'credit'
+
+export interface Account {
+  id: string
+  name: string
+  type: AccountType
+  initialBalance: number
+  currency: string
+  isArchived: boolean
+  note: string
+}
+
 export interface Transaction {
   id: string
   date: string
   type: TransactionType
   category: string
   amount: number
+  accountId: string
   paymentMethod: string
   note: string
   createdAt: string
@@ -17,7 +30,45 @@ export interface SyncConfig {
   spreadsheetId: string
   spreadsheetTitle: string
   sheetName: string
+  accountsSheetName: string
 }
+
+export const ACCOUNT_TYPE_LABELS: Record<AccountType, string> = {
+  cash: '現金',
+  bank: '銀行帳戶',
+  ewallet: '電子錢包',
+  credit: '信用卡',
+}
+
+export const DEFAULT_ACCOUNTS: Account[] = [
+  {
+    id: 'ACC-CASH',
+    name: '現金錢包',
+    type: 'cash',
+    initialBalance: 0,
+    currency: 'TWD',
+    isArchived: false,
+    note: '',
+  },
+  {
+    id: 'ACC-BANK',
+    name: '銀行帳戶',
+    type: 'bank',
+    initialBalance: 0,
+    currency: 'TWD',
+    isArchived: false,
+    note: '',
+  },
+  {
+    id: 'ACC-CREDIT',
+    name: '信用卡',
+    type: 'credit',
+    initialBalance: 0,
+    currency: 'TWD',
+    isArchived: false,
+    note: '',
+  },
+]
 
 export const EXPENSE_CATEGORIES = [
   '餐飲',

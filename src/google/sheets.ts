@@ -1,4 +1,10 @@
-import type { Transaction, TransactionType } from '../types'
+import {
+  type Account,
+  type AccountType,
+  DEFAULT_ACCOUNTS,
+  type Transaction,
+  type TransactionType,
+} from '../types'
 
 const SHEETS_API_BASE = 'https://sheets.googleapis.com/v4/spreadsheets'
 const DRIVE_FILES_API = 'https://www.googleapis.com/drive/v3/files'
@@ -9,9 +15,20 @@ export const SHEET_HEADERS = [
   '類型',
   '分類',
   '金額',
+  '帳戶',
   '付款方式',
   '備註',
   '建立時間',
+]
+
+export const ACCOUNT_HEADERS = [
+  'ID',
+  '帳戶名稱',
+  '類型',
+  '期初餘額',
+  '幣別',
+  '封存',
+  '備註',
 ]
 
 async function parseGoogleResponse<T>(res: Response): Promise<T> {
@@ -55,23 +72,33 @@ export async function findOrCreateSyncPennySpreadsheet(
   accessToken: string,
   title = 'SyncPenny 帳本',
   sheetName = 'Transactions',
+  accountsSheetName = 'Accounts',
 ): Promise<{
   spreadsheetId: string
   spreadsheetTitle: string
   sheetName: string
+  accountsSheetName: string
   created: boolean
 }> {
   const existing = await findExistingSyncPennySpreadsheet(accessToken, title)
   if (existing) {
+    await ensureSheetTabExists(accessToken, existing.spreadsheetId, accountsSheetName)
+    await writeHeaderRow(accessToken, existing.spreadsheetId, sheetName, SHEET_HEADERS)
     return {
       spreadsheetId: existing.spreadsheetId,
       spreadsheetTitle: existing.spreadsheetTitle,
       sheetName,
+      accountsSheetName,
       created: false,
     }
   }
 
-  const created = await createSyncPennySpreadsheet(accessToken, title, sheetName)
+  const created = await createSyncPennySpreadsheet(
+    accessToken,
+    title,
+    sheetName,
+    accountsSheetName,
+  )
   return { ...created, created: true }
 }
 
@@ -79,7 +106,13 @@ export async function createSyncPennySpreadsheet(
   accessToken: string,
   title = 'SyncPenny 帳本',
   sheetName = 'Transactions',
-): Promise<{ spreadsheetId: string; spreadsheetTitle: string; sheetName: string }> {
+  accountsSheetName = 'Accounts',
+): Promise<{
+  spreadsheetId: string
+  spreadsheetTitle: string
+  sheetName: string
+  accountsSheetName: string
+}> {
   const res = await fetch(SHEETS_API_BASE, {
     method: 'POST',
     headers: {
@@ -88,7 +121,10 @@ export async function createSyncPennySpreadsheet(
     },
     body: JSON.stringify({
       properties: { title },
-      sheets: [{ properties: { title: sheetName } }],
+      sheets: [
+        { properties: { title: sheetName } },
+        { properties: { title: accountsSheetName } },
+      ],
     }),
   })
 
@@ -97,21 +133,61 @@ export async function createSyncPennySpreadsheet(
     properties?: { title?: string }
   }>(res)
 
-  await writeHeaderRow(accessToken, created.spreadsheetId, sheetName)
+  await writeHeaderRow(accessToken, created.spreadsheetId, sheetName, SHEET_HEADERS)
+  await syncAccountsToSheet(accessToken, created.spreadsheetId, accountsSheetName, DEFAULT_ACCOUNTS)
 
   return {
     spreadsheetId: created.spreadsheetId,
     spreadsheetTitle: created.properties?.title || title,
     sheetName,
+    accountsSheetName,
   }
+}
+
+export async function ensureSheetTabExists(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string,
+): Promise<void> {
+  const metaRes = await fetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}?fields=sheets.properties.title`,
+    {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    },
+  )
+  const meta = await parseGoogleResponse<{
+    sheets?: Array<{ properties?: { title?: string } }>
+  }>(metaRes)
+
+  const exists = meta.sheets?.some((s) => s.properties?.title === tabName)
+  if (exists) return
+
+  const addRes = await fetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        requests: [{ addSheet: { properties: { title: tabName } } }],
+      }),
+    },
+  )
+  await parseGoogleResponse(addRes)
 }
 
 export async function writeHeaderRow(
   accessToken: string,
   spreadsheetId: string,
   sheetName: string,
+  headers: string[],
 ): Promise<void> {
-  const range = `${sheetName}!A1:H1`
+  const lastCol = String.fromCharCode(64 + headers.length)
+  const range = `${sheetName}!A1:${lastCol}1`
   const res = await fetch(
     `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
     {
@@ -123,7 +199,7 @@ export async function writeHeaderRow(
       body: JSON.stringify({
         range,
         majorDimension: 'ROWS',
-        values: [SHEET_HEADERS],
+        values: [headers],
       }),
     },
   )
@@ -131,13 +207,69 @@ export async function writeHeaderRow(
   await parseGoogleResponse(res)
 }
 
-export async function verifySpreadsheetAccess(
+export async function syncAccountsToSheet(
   accessToken: string,
   spreadsheetId: string,
-  sheetName: string,
-): Promise<{ spreadsheetTitle: string }> {
+  accountsSheetName: string,
+  accounts: Account[],
+): Promise<void> {
+  await ensureSheetTabExists(accessToken, spreadsheetId, accountsSheetName)
+
+  const clearRange = `${accountsSheetName}!A:G`
+  await parseGoogleResponse(
+    await fetch(
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(clearRange)}:clear`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+      },
+    ),
+  )
+
+  const rows = [
+    ACCOUNT_HEADERS,
+    ...accounts.map((acc) => [
+      acc.id,
+      acc.name,
+      acc.type,
+      acc.initialBalance,
+      acc.currency,
+      acc.isArchived ? 'TRUE' : 'FALSE',
+      acc.note,
+    ]),
+  ]
+
+  const range = `${accountsSheetName}!A1:G${rows.length}`
+  await parseGoogleResponse(
+    await fetch(
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
+      {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          range,
+          majorDimension: 'ROWS',
+          values: rows,
+        }),
+      },
+    ),
+  )
+}
+
+export async function fetchAccountsFromSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  accountsSheetName: string,
+): Promise<Account[]> {
+  await ensureSheetTabExists(accessToken, spreadsheetId, accountsSheetName)
+  const range = `${accountsSheetName}!A2:G`
   const res = await fetch(
-    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}?fields=properties.title,sheets.properties.title`,
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
     {
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -145,19 +277,26 @@ export async function verifySpreadsheetAccess(
     },
   )
 
-  const meta = await parseGoogleResponse<{
-    properties?: { title?: string }
-    sheets?: Array<{ properties?: { title?: string } }>
-  }>(res)
+  const data = await parseGoogleResponse<{ values?: string[][] }>(res)
+  const rows = data.values ?? []
+  if (rows.length === 0) return []
 
-  const hasSheet = meta.sheets?.some((s) => s.properties?.title === sheetName)
-  if (!hasSheet) {
-    throw new Error(`找不到工作表「${sheetName}」，請確認工作表名稱是否正確`)
-  }
+  const validTypes = new Set<AccountType>(['cash', 'bank', 'ewallet', 'credit'])
 
-  return {
-    spreadsheetTitle: meta.properties?.title || 'Google 試算表',
-  }
+  return rows
+    .filter((row) => row.length >= 2 && row[0]?.trim())
+    .map((row): Account => {
+      const rawType = (row[2] || 'cash') as AccountType
+      return {
+        id: row[0].trim(),
+        name: row[1]?.trim() || '未命名帳戶',
+        type: validTypes.has(rawType) ? rawType : 'cash',
+        initialBalance: Number(row[3]) || 0,
+        currency: row[4]?.trim() || 'TWD',
+        isArchived: String(row[5]).toUpperCase() === 'TRUE',
+        note: row[6] || '',
+      }
+    })
 }
 
 export async function appendTransactionsToSheet(
@@ -168,13 +307,14 @@ export async function appendTransactionsToSheet(
 ): Promise<void> {
   if (transactions.length === 0) return
 
-  const range = `${sheetName}!A:H`
+  const range = `${sheetName}!A:I`
   const values = transactions.map((tx) => [
     tx.id,
     tx.date,
     tx.type === 'expense' ? '支出' : '收入',
     tx.category,
     tx.amount,
+    tx.accountId,
     tx.paymentMethod,
     tx.note,
     tx.createdAt,
@@ -204,7 +344,7 @@ export async function fetchTransactionsFromSheet(
   spreadsheetId: string,
   sheetName: string,
 ): Promise<Transaction[]> {
-  const range = `${sheetName}!A2:H`
+  const range = `${sheetName}!A2:I`
   const res = await fetch(
     `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
     {
@@ -222,15 +362,17 @@ export async function fetchTransactionsFromSheet(
     .map((row): Transaction => {
       const rawType = row[2] ?? ''
       const type: TransactionType = rawType === '收入' || rawType === 'income' ? 'income' : 'expense'
+      const hasAccountColumn = row.length >= 9
       return {
-        id: row[0] || crypto.randomUUID(),
+        id: row[0] || '',
         date: row[1] || '',
         type,
         category: row[3] || '其他',
         amount: Number(row[4]) || 0,
-        paymentMethod: row[5] || '現金',
-        note: row[6] || '',
-        createdAt: row[7] || '',
+        accountId: hasAccountColumn ? row[5] || DEFAULT_ACCOUNTS[0].id : DEFAULT_ACCOUNTS[0].id,
+        paymentMethod: hasAccountColumn ? row[6] || '現金' : row[5] || '現金',
+        note: hasAccountColumn ? row[7] || '' : row[6] || '',
+        createdAt: hasAccountColumn ? row[8] || '' : row[7] || '',
         synced: true,
       }
     })

@@ -7,16 +7,24 @@ import {
 } from './google/gis'
 import {
   appendTransactionsToSheet,
+  fetchAccountsFromSheet,
   fetchTransactionsFromSheet,
   findOrCreateSyncPennySpreadsheet,
+  syncAccountsToSheet,
 } from './google/sheets'
 import {
+  loadAccounts,
   loadSyncConfig,
   loadTransactions,
+  saveAccounts,
   saveSyncConfig,
   saveTransactions,
 } from './storage'
 import {
+  ACCOUNT_TYPE_LABELS,
+  type Account,
+  type AccountType,
+  DEFAULT_ACCOUNTS,
   EXPENSE_CATEGORIES,
   INCOME_CATEGORIES,
   PAYMENT_METHODS,
@@ -25,7 +33,7 @@ import {
   type TransactionType,
 } from './types'
 
-type Tab = 'add' | 'list' | 'settings'
+type Tab = 'add' | 'list' | 'accounts' | 'settings'
 
 function getTodayDateString(): string {
   const now = new Date()
@@ -43,6 +51,7 @@ function generateTransactionId(dateStr: string, cat: string): string {
 function App() {
   const [tab, setTab] = useState<Tab>('add')
   const [transactions, setTransactions] = useState<Transaction[]>(() => loadTransactions())
+  const [accounts, setAccounts] = useState<Account[]>(() => loadAccounts())
   const [config, setConfig] = useState<SyncConfig>(() => loadSyncConfig())
   const [authSession, setAuthSession] = useState<AuthSession | null>(null)
   const [busy, setBusy] = useState(false)
@@ -50,15 +59,30 @@ function App() {
     null,
   )
 
-  // Form state
+  // Transaction form state
   const [txType, setTxType] = useState<TransactionType>('expense')
   const [amountInput, setAmountInput] = useState('')
   const [category, setCategory] = useState<string>(EXPENSE_CATEGORIES[0])
   const [date, setDate] = useState<string>(getTodayDateString())
+  const [accountId, setAccountId] = useState<string>(() => {
+    const loaded = loadAccounts()
+    return loaded.find((a) => !a.isArchived)?.id || DEFAULT_ACCOUNTS[0].id
+  })
   const [paymentMethod, setPaymentMethod] = useState<string>(PAYMENT_METHODS[0])
   const [note, setNote] = useState('')
 
+  // New account form state
+  const [accName, setAccName] = useState('')
+  const [accType, setAccType] = useState<AccountType>('bank')
+  const [accInitialBalance, setAccInitialBalance] = useState('0')
+  const [accNote, setAccNote] = useState('')
+
   const categories = txType === 'expense' ? EXPENSE_CATEGORIES : INCOME_CATEGORIES
+  const activeAccounts = useMemo(() => accounts.filter((a) => !a.isArchived), [accounts])
+  const accountNameMap = useMemo(
+    () => new Map(accounts.map((a) => [a.id, a.name])),
+    [accounts],
+  )
 
   const isAuthValid = Boolean(authSession)
   const isSheetConfigured = Boolean(config.spreadsheetId.trim())
@@ -69,6 +93,7 @@ function App() {
     const timer = window.setTimeout(() => setAuthSession(null), msLeft)
     return () => window.clearTimeout(timer)
   }, [authSession])
+
   const pendingTransactions = useMemo(
     () => transactions.filter((t) => !t.synced),
     [transactions],
@@ -86,6 +111,18 @@ function App() {
     return { expense, income, net: income - expense }
   }, [transactions, currentMonthPrefix])
 
+  const accountBalances = useMemo(() => {
+    const balances = new Map<string, number>()
+    for (const acc of accounts) {
+      balances.set(acc.id, acc.initialBalance)
+    }
+    for (const tx of transactions) {
+      const prev = balances.get(tx.accountId) ?? 0
+      balances.set(tx.accountId, tx.type === 'income' ? prev + tx.amount : prev - tx.amount)
+    }
+    return balances
+  }, [accounts, transactions])
+
   const updateConfig = (patch: Partial<SyncConfig>) => {
     setConfig((prev) => {
       const next = { ...prev, ...patch }
@@ -97,6 +134,11 @@ function App() {
   const updateTransactions = (next: Transaction[]) => {
     setTransactions(next)
     saveTransactions(next)
+  }
+
+  const updateAccounts = (next: Account[]) => {
+    setAccounts(next)
+    saveAccounts(next)
   }
 
   const handleTypeChange = (nextType: TransactionType) => {
@@ -111,25 +153,53 @@ function App() {
       const session = await requestGoogleAccessToken(config.clientId)
       setAuthSession(session)
 
+      const sheet = await findOrCreateSyncPennySpreadsheet(
+        session.accessToken,
+        'SyncPenny 帳本',
+        config.sheetName || 'Transactions',
+        config.accountsSheetName || 'Accounts',
+      )
+
       if (!config.spreadsheetId.trim()) {
-        const sheet = await findOrCreateSyncPennySpreadsheet(
-          session.accessToken,
-          'SyncPenny 帳本',
-          config.sheetName || 'Transactions',
-        )
         updateConfig({
           spreadsheetId: sheet.spreadsheetId,
           spreadsheetTitle: sheet.spreadsheetTitle,
           sheetName: sheet.sheetName,
+          accountsSheetName: sheet.accountsSheetName,
         })
+      }
+
+      if (sheet.created) {
+        await syncAccountsToSheet(
+          session.accessToken,
+          sheet.spreadsheetId,
+          sheet.accountsSheetName,
+          accounts,
+        )
         setNotice({
           kind: 'success',
-          text: sheet.created
-            ? `已登入 Google 並自動建立專屬試算表「${sheet.spreadsheetTitle}」，設定完成！`
-            : `已登入 Google 並自動連結試算表「${sheet.spreadsheetTitle}」，設定完成！`,
+          text: `已登入 Google 並自動建立專屬試算表「${sheet.spreadsheetTitle}」，設定完成！`,
         })
       } else {
-        setNotice({ kind: 'success', text: 'Google 授權成功！' })
+        const remoteAccounts = await fetchAccountsFromSheet(
+          session.accessToken,
+          sheet.spreadsheetId,
+          sheet.accountsSheetName,
+        )
+        if (remoteAccounts.length > 0) {
+          updateAccounts(remoteAccounts)
+        } else {
+          await syncAccountsToSheet(
+            session.accessToken,
+            sheet.spreadsheetId,
+            sheet.accountsSheetName,
+            accounts,
+          )
+        }
+        setNotice({
+          kind: 'success',
+          text: `已登入 Google 並自動連結試算表「${sheet.spreadsheetTitle}」，設定完成！`,
+        })
       }
     } catch (err) {
       setNotice({
@@ -200,17 +270,29 @@ function App() {
     setBusy(true)
     if (!silent) setNotice(null)
     try {
-      const remote = await fetchTransactionsFromSheet(
-        authSession.accessToken,
-        config.spreadsheetId.trim(),
-        config.sheetName.trim() || 'Transactions',
-      )
-      const remoteIds = new Set(remote.map((r) => r.id))
+      const [remoteTx, remoteAccounts] = await Promise.all([
+        fetchTransactionsFromSheet(
+          authSession.accessToken,
+          config.spreadsheetId.trim(),
+          config.sheetName.trim() || 'Transactions',
+        ),
+        fetchAccountsFromSheet(
+          authSession.accessToken,
+          config.spreadsheetId.trim(),
+          config.accountsSheetName.trim() || 'Accounts',
+        ),
+      ])
+
+      if (remoteAccounts.length > 0) {
+        updateAccounts(remoteAccounts)
+      }
+
+      const remoteIds = new Set(remoteTx.map((r) => r.id))
       const localPendingOnly = transactions.filter((t) => !t.synced && !remoteIds.has(t.id))
-      const merged = [...localPendingOnly, ...remote.reverse()]
+      const merged = [...localPendingOnly, ...remoteTx.reverse()]
       updateTransactions(merged)
       if (!silent) {
-        setNotice({ kind: 'success', text: `已從 Google Sheet 讀取 ${remote.length} 筆紀錄` })
+        setNotice({ kind: 'success', text: `已從 Google Sheet 讀取 ${remoteTx.length} 筆紀錄` })
       }
     } catch (err) {
       setNotice({
@@ -243,6 +325,7 @@ function App() {
       type: txType,
       category,
       amount: parsedAmount,
+      accountId: accountId || activeAccounts[0]?.id || DEFAULT_ACCOUNTS[0].id,
       paymentMethod,
       note: note.trim(),
       createdAt: new Date().toISOString(),
@@ -262,6 +345,67 @@ function App() {
         text: '已先儲存於本地！完成 Google Sheet 連線後可一鍵同步。',
       })
     }
+  }
+
+  const pushAccountsIfConnected = async (nextAccounts: Account[], successText: string) => {
+    if (!authSession || !isAuthValid || !config.spreadsheetId.trim()) {
+      setNotice({ kind: 'info', text: `${successText}（尚未連線 Google，已先存於本機）` })
+      return
+    }
+    setBusy(true)
+    try {
+      await syncAccountsToSheet(
+        authSession.accessToken,
+        config.spreadsheetId.trim(),
+        config.accountsSheetName.trim() || 'Accounts',
+        nextAccounts,
+      )
+      setNotice({ kind: 'success', text: `${successText}，已同步至 Google Sheet` })
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : '帳戶同步失敗，已先存於本機',
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleAddAccount = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const trimmedName = accName.trim()
+    if (!trimmedName) {
+      setNotice({ kind: 'error', text: '請輸入帳戶名稱' })
+      return
+    }
+    const parsedInitial = Number(accInitialBalance)
+    const newAcc: Account = {
+      id: `ACC-${Date.now()}`,
+      name: trimmedName,
+      type: accType,
+      initialBalance: Number.isFinite(parsedInitial) ? parsedInitial : 0,
+      currency: 'TWD',
+      isArchived: false,
+      note: accNote.trim(),
+    }
+
+    const nextAccounts = [...accounts, newAcc]
+    updateAccounts(nextAccounts)
+    setAccName('')
+    setAccInitialBalance('0')
+    setAccNote('')
+    await pushAccountsIfConnected(nextAccounts, `已新增帳戶「${trimmedName}」`)
+  }
+
+  const handleToggleArchiveAccount = async (acc: Account) => {
+    const nextAccounts = accounts.map((item) =>
+      item.id === acc.id ? { ...item, isArchived: !item.isArchived } : item,
+    )
+    updateAccounts(nextAccounts)
+    await pushAccountsIfConnected(
+      nextAccounts,
+      acc.isArchived ? `已啟用帳戶「${acc.name}」` : `已封存帳戶「${acc.name}」`,
+    )
   }
 
   return (
@@ -357,15 +501,19 @@ function App() {
 
           <div className="row-2">
             <div className="field">
-              <label htmlFor="date">日期</label>
-              <input
-                id="date"
-                className="input"
-                type="date"
-                value={date}
-                onChange={(e) => setDate(e.target.value)}
-                required
-              />
+              <label htmlFor="account">帳戶</label>
+              <select
+                id="account"
+                className="select"
+                value={accountId}
+                onChange={(e) => setAccountId(e.target.value)}
+              >
+                {activeAccounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.name}
+                  </option>
+                ))}
+              </select>
             </div>
             <div className="field">
               <label htmlFor="payment">付款方式</label>
@@ -384,17 +532,30 @@ function App() {
             </div>
           </div>
 
-          <div className="field">
-            <label htmlFor="note">備註（選填）</label>
-            <input
-              id="note"
-              className="input"
-              type="text"
-              maxLength={120}
-              placeholder="例如：午餐便當"
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-            />
+          <div className="row-2">
+            <div className="field">
+              <label htmlFor="date">日期</label>
+              <input
+                id="date"
+                className="input"
+                type="date"
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+                required
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="note">備註（選填）</label>
+              <input
+                id="note"
+                className="input"
+                type="text"
+                maxLength={120}
+                placeholder="例如：午餐便當"
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+              />
+            </div>
           </div>
 
           <button type="submit" className="btn btn-primary" disabled={busy}>
@@ -465,7 +626,7 @@ function App() {
                         </span>
                       </div>
                       <div className="tx-meta">
-                        {tx.date} · {tx.paymentMethod}
+                        {tx.date} · {accountNameMap.get(tx.accountId) || tx.accountId} · {tx.paymentMethod}
                         {tx.note ? ` · ${tx.note}` : ''}
                       </div>
                     </div>
@@ -479,6 +640,109 @@ function App() {
               </div>
             )}
           </section>
+        </>
+      )}
+
+      {tab === 'accounts' && (
+        <>
+          <section className="card">
+            <h2 className="card-title">帳戶總覽 ({accounts.length})</h2>
+            <div className="tx-list">
+              {accounts.map((acc) => {
+                const balance = accountBalances.get(acc.id) ?? acc.initialBalance
+                return (
+                  <div key={acc.id} className="tx-item">
+                    <div className="tx-left">
+                      <div className="tx-title">
+                        <span>{acc.name}</span>
+                        <span className="badge synced">{ACCOUNT_TYPE_LABELS[acc.type]}</span>
+                        {acc.isArchived && <span className="badge pending">已封存</span>}
+                      </div>
+                      <div className="tx-meta">
+                        期初 ${acc.initialBalance.toLocaleString()} · {acc.currency}
+                        {acc.note ? ` · ${acc.note}` : ''}
+                      </div>
+                    </div>
+                    <div className="tx-right">
+                      <span className={`tx-amount ${balance < 0 ? 'expense' : 'income'}`}>
+                        ${balance.toLocaleString()}
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        disabled={busy}
+                        onClick={() => handleToggleArchiveAccount(acc)}
+                      >
+                        {acc.isArchived ? '啟用' : '封存'}
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          </section>
+
+          <form className="card" onSubmit={handleAddAccount}>
+            <h2 className="card-title">新增帳戶</h2>
+            <div className="row-2">
+              <div className="field">
+                <label htmlFor="acc-name">帳戶名稱</label>
+                <input
+                  id="acc-name"
+                  className="input"
+                  type="text"
+                  placeholder="例如：台新 Richart"
+                  value={accName}
+                  onChange={(e) => setAccName(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="acc-type">帳戶類型</label>
+                <select
+                  id="acc-type"
+                  className="select"
+                  value={accType}
+                  onChange={(e) => setAccType(e.target.value as AccountType)}
+                >
+                  {(Object.keys(ACCOUNT_TYPE_LABELS) as AccountType[]).map((key) => (
+                    <option key={key} value={key}>
+                      {ACCOUNT_TYPE_LABELS[key]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="row-2">
+              <div className="field">
+                <label htmlFor="acc-balance">期初餘額</label>
+                <input
+                  id="acc-balance"
+                  className="input"
+                  type="number"
+                  step="any"
+                  value={accInitialBalance}
+                  onChange={(e) => setAccInitialBalance(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="acc-note">備註（選填）</label>
+                <input
+                  id="acc-note"
+                  className="input"
+                  type="text"
+                  placeholder="例如：卡號末四碼"
+                  value={accNote}
+                  onChange={(e) => setAccNote(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <button type="submit" className="btn btn-primary" disabled={busy}>
+              新增帳戶
+            </button>
+          </form>
         </>
       )}
 
@@ -543,6 +807,13 @@ function App() {
             onClick={() => handleSelectTab('list')}
           >
             明細 ({transactions.length})
+          </button>
+          <button
+            type="button"
+            className={`nav-btn ${tab === 'accounts' ? 'active' : ''}`}
+            onClick={() => handleSelectTab('accounts')}
+          >
+            帳戶 ({activeAccounts.length})
           </button>
           <button
             type="button"

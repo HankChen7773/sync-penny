@@ -1,6 +1,12 @@
-import type { SyncConfig, Transaction } from './types'
+import {
+  type Account,
+  DEFAULT_ACCOUNTS,
+  type SyncConfig,
+  type Transaction,
+} from './types'
 
 const TX_STORAGE_KEY = 'sync_penny_transactions_v1'
+const ACCOUNTS_STORAGE_KEY = 'sync_penny_accounts_v1'
 const CONFIG_STORAGE_KEY = 'sync_penny_config_v1'
 
 export const DEFAULT_GOOGLE_CLIENT_ID =
@@ -11,7 +17,19 @@ export function loadTransactions(): Transaction[] {
     const raw = localStorage.getItem(TX_STORAGE_KEY)
     if (!raw) return []
     const parsed = JSON.parse(raw)
-    return Array.isArray(parsed) ? (parsed as Transaction[]) : []
+    if (!Array.isArray(parsed)) return []
+    return (parsed as Partial<Transaction>[]).map((tx) => ({
+      id: tx.id || '',
+      date: tx.date || '',
+      type: tx.type === 'income' ? 'income' : 'expense',
+      category: tx.category || '其他',
+      amount: Number(tx.amount) || 0,
+      accountId: tx.accountId || DEFAULT_ACCOUNTS[0].id,
+      paymentMethod: tx.paymentMethod || '現金',
+      note: tx.note || '',
+      createdAt: tx.createdAt || '',
+      synced: Boolean(tx.synced),
+    }))
   } catch {
     return []
   }
@@ -19,6 +37,30 @@ export function loadTransactions(): Transaction[] {
 
 export function saveTransactions(transactions: Transaction[]): void {
   localStorage.setItem(TX_STORAGE_KEY, JSON.stringify(transactions))
+}
+
+export function loadAccounts(): Account[] {
+  try {
+    const raw = localStorage.getItem(ACCOUNTS_STORAGE_KEY)
+    if (!raw) return DEFAULT_ACCOUNTS
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed) || parsed.length === 0) return DEFAULT_ACCOUNTS
+    return (parsed as Partial<Account>[]).map((acc) => ({
+      id: acc.id || `ACC-${Date.now()}`,
+      name: acc.name || '未命名帳戶',
+      type: acc.type || 'cash',
+      initialBalance: Number(acc.initialBalance) || 0,
+      currency: acc.currency || 'TWD',
+      isArchived: Boolean(acc.isArchived),
+      note: acc.note || '',
+    }))
+  } catch {
+    return DEFAULT_ACCOUNTS
+  }
+}
+
+export function saveAccounts(accounts: Account[]): void {
+  localStorage.setItem(ACCOUNTS_STORAGE_KEY, JSON.stringify(accounts))
 }
 
 export function loadSyncConfig(): SyncConfig {
@@ -30,6 +72,7 @@ export function loadSyncConfig(): SyncConfig {
     spreadsheetId: '',
     spreadsheetTitle: '',
     sheetName: 'Transactions',
+    accountsSheetName: 'Accounts',
   }
 
   try {
@@ -41,6 +84,7 @@ export function loadSyncConfig(): SyncConfig {
       spreadsheetId: parsed.spreadsheetId?.trim() || '',
       spreadsheetTitle: parsed.spreadsheetTitle?.trim() || '',
       sheetName: parsed.sheetName?.trim() || 'Transactions',
+      accountsSheetName: parsed.accountsSheetName?.trim() || 'Accounts',
     }
   } catch {
     return defaults
