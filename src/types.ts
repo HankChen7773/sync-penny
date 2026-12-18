@@ -37,6 +37,11 @@ export interface CategoryItem {
   sortOrder: number
 }
 
+export interface AuthSession {
+  accessToken: string
+  expiresAt: number
+}
+
 export interface SyncConfig {
   clientId: string
   spreadsheetId: string

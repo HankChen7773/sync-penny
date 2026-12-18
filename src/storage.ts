@@ -1,5 +1,6 @@
 import {
   type Account,
+  type AuthSession,
   type CategoryItem,
   DEFAULT_ACCOUNTS,
   DEFAULT_CATEGORIES,
@@ -12,6 +13,8 @@ const TX_STORAGE_KEY = 'sync_penny_transactions_v1'
 const ACCOUNTS_STORAGE_KEY = 'sync_penny_accounts_v1'
 const CATEGORIES_STORAGE_KEY = 'sync_penny_categories_v1'
 const CONFIG_STORAGE_KEY = 'sync_penny_config_v1'
+const AUTH_SESSION_STORAGE_KEY = 'sync_penny_auth_session_v1'
+const AUTH_HISTORY_STORAGE_KEY = 'sync_penny_has_auth_v1'
 
 export const DEFAULT_GOOGLE_CLIENT_ID =
   '426760069264-975lg89hck9nd0c0kpi1c12dci5iilt9.apps.googleusercontent.com'
@@ -136,4 +139,43 @@ export function loadSyncConfig(): SyncConfig {
 
 export function saveSyncConfig(config: SyncConfig): void {
   localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(config))
+}
+
+export function loadAuthSession(): AuthSession | null {
+  try {
+    const raw = localStorage.getItem(AUTH_SESSION_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<AuthSession>
+    if (!parsed.accessToken || !parsed.expiresAt) return null
+    if (parsed.expiresAt <= Date.now() + 15_000) {
+      localStorage.removeItem(AUTH_SESSION_STORAGE_KEY)
+      return null
+    }
+    return {
+      accessToken: parsed.accessToken,
+      expiresAt: parsed.expiresAt,
+    }
+  } catch {
+    return null
+  }
+}
+
+export function saveAuthSession(session: AuthSession): void {
+  localStorage.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(session))
+}
+
+export function clearAuthSession(): void {
+  localStorage.removeItem(AUTH_SESSION_STORAGE_KEY)
+}
+
+export function hasGoogleAuthHistory(): boolean {
+  return localStorage.getItem(AUTH_HISTORY_STORAGE_KEY) === 'true'
+}
+
+export function setGoogleAuthHistory(value: boolean): void {
+  if (value) {
+    localStorage.setItem(AUTH_HISTORY_STORAGE_KEY, 'true')
+  } else {
+    localStorage.removeItem(AUTH_HISTORY_STORAGE_KEY)
+  }
 }

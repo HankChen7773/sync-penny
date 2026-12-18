@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import './App.css'
 import {
   type AuthSession,
+  isGisLoaded,
   requestGoogleAccessToken,
   revokeGoogleAccessToken,
 } from './google/gis'
@@ -16,14 +17,19 @@ import {
   syncCategoriesToSheet,
 } from './google/sheets'
 import {
+  clearAuthSession,
+  hasGoogleAuthHistory,
   loadAccounts,
+  loadAuthSession,
   loadCategories,
   loadSyncConfig,
   loadTransactions,
   saveAccounts,
+  saveAuthSession,
   saveCategories,
   saveSyncConfig,
   saveTransactions,
+  setGoogleAuthHistory,
 } from './storage'
 import {
   ACCOUNT_POLARITY_LABELS,
@@ -67,7 +73,7 @@ function App() {
   const [accounts, setAccounts] = useState<Account[]>(() => loadAccounts())
   const [categoriesList, setCategoriesList] = useState<CategoryItem[]>(() => loadCategories())
   const [config, setConfig] = useState<SyncConfig>(() => loadSyncConfig())
-  const [authSession, setAuthSession] = useState<AuthSession | null>(null)
+  const [authSession, setAuthSession] = useState<AuthSession | null>(() => loadAuthSession())
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<{ kind: 'info' | 'success' | 'error'; text: string } | null>(
     null,
@@ -166,10 +172,65 @@ function App() {
 
   useEffect(() => {
     if (!authSession) return
-    const msLeft = Math.max(0, authSession.expiresAt - Date.now() - 15_000)
-    const timer = window.setTimeout(() => setAuthSession(null), msLeft)
-    return () => window.clearTimeout(timer)
-  }, [authSession])
+    const now = Date.now()
+    const msToExpire = Math.max(0, authSession.expiresAt - now - 15_000)
+    const msToRefresh = Math.max(0, authSession.expiresAt - now - 120_000)
+
+    const refreshTimer = window.setTimeout(() => {
+      if (!config.clientId.trim() || !isGisLoaded()) return
+      void requestGoogleAccessToken(config.clientId, { silent: true })
+        .then((nextSession) => {
+          saveAuthSession(nextSession)
+          setAuthSession(nextSession)
+        })
+        .catch(() => {
+          // 靜默續約失敗時維持現有工作階段直到真正過期
+        })
+    }, msToRefresh)
+
+    const expireTimer = window.setTimeout(() => {
+      clearAuthSession()
+      setAuthSession(null)
+    }, msToExpire)
+
+    return () => {
+      window.clearTimeout(refreshTimer)
+      window.clearTimeout(expireTimer)
+    }
+  }, [authSession, config.clientId])
+
+  useEffect(() => {
+    if (authSession || !hasGoogleAuthHistory() || !config.clientId.trim()) return
+
+    let cancelled = false
+    let attempts = 0
+
+    const trySilentRestore = () => {
+      if (cancelled) return
+      if (!isGisLoaded()) {
+        attempts += 1
+        if (attempts < 10) {
+          window.setTimeout(trySilentRestore, 500)
+        }
+        return
+      }
+      void requestGoogleAccessToken(config.clientId, { silent: true })
+        .then((session) => {
+          if (cancelled) return
+          saveAuthSession(session)
+          setAuthSession(session)
+        })
+        .catch(() => {
+          // 若瀏覽器封鎖背景視窗或已登出 Google，靜默略過，等待使用者手動點擊登入
+        })
+    }
+
+    const startTimer = window.setTimeout(trySilentRestore, 200)
+    return () => {
+      cancelled = true
+      window.clearTimeout(startTimer)
+    }
+  }, [authSession, config.clientId])
 
   const pendingTransactions = useMemo(
     () => transactions.filter((t) => !t.synced),
@@ -253,6 +314,8 @@ function App() {
     setBusy(true)
     try {
       const session = await requestGoogleAccessToken(config.clientId)
+      saveAuthSession(session)
+      setGoogleAuthHistory(true)
       setAuthSession(session)
 
       const sheet = await findOrCreateSyncPennySpreadsheet(
@@ -344,6 +407,8 @@ function App() {
     if (authSession?.accessToken) {
       revokeGoogleAccessToken(authSession.accessToken)
     }
+    clearAuthSession()
+    setGoogleAuthHistory(false)
     setAuthSession(null)
     setNotice({ kind: 'info', text: '已清除本次登入工作階段' })
   }

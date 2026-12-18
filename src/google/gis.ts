@@ -1,3 +1,5 @@
+import type { AuthSession } from '../types'
+
 export const GOOGLE_DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file'
 
 interface TokenResponse {
@@ -5,6 +7,11 @@ interface TokenResponse {
   expires_in?: number
   error?: string
   error_description?: string
+}
+
+interface TokenClientError {
+  type?: string
+  message?: string
 }
 
 interface TokenClient {
@@ -20,6 +27,7 @@ declare global {
             client_id: string
             scope: string
             callback: (response: TokenResponse) => void
+            error_callback?: (err: TokenClientError) => void
           }) => TokenClient
           revoke: (token: string, done?: () => void) => void
         }
@@ -28,12 +36,18 @@ declare global {
   }
 }
 
-export interface AuthSession {
-  accessToken: string
-  expiresAt: number
+export type { AuthSession }
+
+export function isGisLoaded(): boolean {
+  return Boolean(window.google?.accounts?.oauth2)
 }
 
-export function requestGoogleAccessToken(clientId: string): Promise<AuthSession> {
+export function requestGoogleAccessToken(
+  clientId: string,
+  options?: { silent?: boolean },
+): Promise<AuthSession> {
+  const silent = options?.silent ?? false
+
   return new Promise((resolve, reject) => {
     const trimmedId = clientId.trim()
     if (!trimmedId) {
@@ -47,28 +61,51 @@ export function requestGoogleAccessToken(clientId: string): Promise<AuthSession>
       return
     }
 
+    let settled = false
+    const timer = silent
+      ? window.setTimeout(() => {
+          if (settled) return
+          settled = true
+          reject(new Error('靜默續約逾時'))
+        }, 6000)
+      : undefined
+
+    const finish = (fn: () => void) => {
+      if (settled) return
+      settled = true
+      if (timer !== undefined) window.clearTimeout(timer)
+      fn()
+    }
+
     const client = oauth2.initTokenClient({
       client_id: trimmedId,
       scope: GOOGLE_DRIVE_FILE_SCOPE,
       callback: (response) => {
         if (response.error || !response.access_token) {
-          reject(
-            new Error(
-              response.error_description || response.error || 'Google 授權未完成',
+          finish(() =>
+            reject(
+              new Error(
+                response.error_description || response.error || 'Google 授權未完成',
+              ),
             ),
           )
           return
         }
 
         const expiresInSec = response.expires_in ?? 3600
-        resolve({
-          accessToken: response.access_token,
-          expiresAt: Date.now() + expiresInSec * 1000,
-        })
+        finish(() =>
+          resolve({
+            accessToken: response.access_token!,
+            expiresAt: Date.now() + expiresInSec * 1000,
+          }),
+        )
+      },
+      error_callback: (err) => {
+        finish(() => reject(new Error(err.message || err.type || 'Google 授權視窗未完成')))
       },
     })
 
-    client.requestAccessToken({ prompt: 'consent' })
+    client.requestAccessToken({ prompt: '' })
   })
 }
 
