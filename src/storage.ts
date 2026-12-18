@@ -3,6 +3,9 @@ import type { SyncConfig, Transaction } from './types'
 const TX_STORAGE_KEY = 'sync_penny_transactions_v1'
 const CONFIG_STORAGE_KEY = 'sync_penny_config_v1'
 
+export const DEFAULT_GOOGLE_CLIENT_ID =
+  '426760069264-975lg89hck9nd0c0kpi1c12dci5iilt9.apps.googleusercontent.com'
+
 export function loadTransactions(): Transaction[] {
   try {
     const raw = localStorage.getItem(TX_STORAGE_KEY)
@@ -19,9 +22,11 @@ export function saveTransactions(transactions: Transaction[]): void {
 }
 
 export function loadSyncConfig(): SyncConfig {
-  const envClientId = (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined) ?? ''
+  const envClientId =
+    (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined)?.trim() ||
+    DEFAULT_GOOGLE_CLIENT_ID
   const defaults: SyncConfig = {
-    clientId: envClientId.trim(),
+    clientId: envClientId,
     spreadsheetId: '',
     spreadsheetTitle: '',
     sheetName: 'Transactions',

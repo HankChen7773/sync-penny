@@ -9,6 +9,7 @@ import {
   appendTransactionsToSheet,
   createSyncPennySpreadsheet,
   fetchTransactionsFromSheet,
+  findOrCreateSyncPennySpreadsheet,
   verifySpreadsheetAccess,
 } from './google/sheets'
 import {
@@ -106,11 +107,31 @@ function App() {
     try {
       const session = await requestGoogleAccessToken(config.clientId)
       setAuthSession(session)
-      setNotice({ kind: 'success', text: 'Google 授權成功！（採用 drive.file 最小權限）' })
+
+      if (!config.spreadsheetId.trim()) {
+        const sheet = await findOrCreateSyncPennySpreadsheet(
+          session.accessToken,
+          'SyncPenny 帳本',
+          config.sheetName || 'Transactions',
+        )
+        updateConfig({
+          spreadsheetId: sheet.spreadsheetId,
+          spreadsheetTitle: sheet.spreadsheetTitle,
+          sheetName: sheet.sheetName,
+        })
+        setNotice({
+          kind: 'success',
+          text: sheet.created
+            ? `已登入 Google 並自動建立專屬試算表「${sheet.spreadsheetTitle}」，設定完成！`
+            : `已登入 Google 並自動連結試算表「${sheet.spreadsheetTitle}」，設定完成！`,
+        })
+      } else {
+        setNotice({ kind: 'success', text: 'Google 授權成功！' })
+      }
     } catch (err) {
       setNotice({
         kind: 'error',
-        text: err instanceof Error ? err.message : 'Google 授權失敗',
+        text: err instanceof Error ? err.message : 'Google 授權或設定失敗',
       })
     } finally {
       setBusy(false)
@@ -513,98 +534,109 @@ function App() {
 
       {tab === 'settings' && (
         <section className="card">
-          <h2 className="card-title">Google Sheet 連線設定</h2>
+          <h2 className="card-title">Google 帳戶設定</h2>
           <p className="helper">
-            採用純前端 OAuth 2.0 與 <code>drive.file</code> 最小權限，只會存取由 SyncPenny 建立的試算表。
+            登入 Google 後會自動在你的雲端硬碟建立或連結專屬的「SyncPenny 帳本」試算表（採用{' '}
+            <code>drive.file</code> 最小權限，只存取此帳本）。
           </p>
 
-          <div className="field">
-            <label htmlFor="client-id">1. Google OAuth Client ID</label>
-            <input
-              id="client-id"
-              className="input"
-              type="text"
-              placeholder="xxxxxx.apps.googleusercontent.com"
-              value={config.clientId}
-              onChange={(e) => updateConfig({ clientId: e.target.value })}
-            />
-          </div>
-
-          <div className="field">
-            <label>2. 登入並授權 Google 帳號</label>
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={busy || !config.clientId.trim()}
-                onClick={handleGoogleSignIn}
-              >
-                {isAuthValid ? '重新授權 Google' : '使用 Google 登入'}
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy || !config.clientId.trim()}
+              onClick={handleGoogleSignIn}
+            >
+              {busy
+                ? '設定中...'
+                : isAuthValid
+                  ? '重新授權 Google'
+                  : '使用 Google 登入（一鍵完成設定）'}
+            </button>
+            {isAuthValid && (
+              <button type="button" className="btn btn-secondary" onClick={handleGoogleSignOut}>
+                登出
               </button>
-              {isAuthValid && (
-                <button type="button" className="btn btn-secondary" onClick={handleGoogleSignOut}>
-                  登出
-                </button>
-              )}
-            </div>
+            )}
           </div>
 
-          <div className="field">
-            <label>3. 建立或指定專屬 Google Sheet</label>
-            <button
-              type="button"
-              className="btn btn-outline"
-              disabled={busy || !isAuthValid}
-              onClick={handleCreateSpreadsheet}
-            >
-              一鍵建立「SyncPenny 帳本」試算表
-            </button>
-          </div>
-
-          <div className="row-2">
-            <div className="field">
-              <label htmlFor="sheet-id">試算表 ID（自動帶入或手動貼上）</label>
-              <input
-                id="sheet-id"
-                className="input"
-                type="text"
-                placeholder="1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms"
-                value={config.spreadsheetId}
-                onChange={(e) => updateConfig({ spreadsheetId: e.target.value })}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="sheet-name">工作表分頁名稱</label>
-              <input
-                id="sheet-name"
-                className="input"
-                type="text"
-                value={config.sheetName}
-                onChange={(e) => updateConfig({ sheetName: e.target.value })}
-              />
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              disabled={busy || !isAuthValid || !config.spreadsheetId.trim()}
-              onClick={handleVerifySpreadsheet}
-            >
-              測試試算表連線
-            </button>
-            {config.spreadsheetId.trim() && (
+          {config.spreadsheetId.trim() && (
+            <div className="banner success">
+              <span>
+                已連結帳本：<strong>{config.spreadsheetTitle || 'SyncPenny 帳本'}</strong>
+              </span>
               <a
                 className="link-btn"
                 href={`https://docs.google.com/spreadsheets/d/${encodeURIComponent(config.spreadsheetId.trim())}`}
                 target="_blank"
                 rel="noreferrer"
               >
-                在 Google Sheets 開啟帳本 ↗
+                開啟 Google Sheet ↗
               </a>
-            )}
-          </div>
+            </div>
+          )}
+
+          <details>
+            <summary className="helper" style={{ cursor: 'pointer', fontWeight: 600 }}>
+              進階設定（選用：手動指定試算表或自訂 Client ID）
+            </summary>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginTop: '12px' }}>
+              <div className="field">
+                <label htmlFor="client-id">Google OAuth Client ID</label>
+                <input
+                  id="client-id"
+                  className="input"
+                  type="text"
+                  placeholder="xxxxxx.apps.googleusercontent.com"
+                  value={config.clientId}
+                  onChange={(e) => updateConfig({ clientId: e.target.value })}
+                />
+              </div>
+
+              <div className="row-2">
+                <div className="field">
+                  <label htmlFor="sheet-id">試算表 ID</label>
+                  <input
+                    id="sheet-id"
+                    className="input"
+                    type="text"
+                    placeholder="自動建立或手動貼上"
+                    value={config.spreadsheetId}
+                    onChange={(e) => updateConfig({ spreadsheetId: e.target.value })}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="sheet-name">工作表分頁名稱</label>
+                  <input
+                    id="sheet-name"
+                    className="input"
+                    type="text"
+                    value={config.sheetName}
+                    onChange={(e) => updateConfig({ sheetName: e.target.value })}
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  disabled={busy || !isAuthValid}
+                  onClick={handleCreateSpreadsheet}
+                >
+                  另建新試算表
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={busy || !isAuthValid || !config.spreadsheetId.trim()}
+                  onClick={handleVerifySpreadsheet}
+                >
+                  測試試算表連線
+                </button>
+              </div>
+            </div>
+          </details>
         </section>
       )}
 

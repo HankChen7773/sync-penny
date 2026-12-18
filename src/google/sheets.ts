@@ -1,6 +1,7 @@
 import type { Transaction, TransactionType } from '../types'
 
 const SHEETS_API_BASE = 'https://sheets.googleapis.com/v4/spreadsheets'
+const DRIVE_FILES_API = 'https://www.googleapis.com/drive/v3/files'
 
 export const SHEET_HEADERS = [
   'ID',
@@ -22,6 +23,56 @@ async function parseGoogleResponse<T>(res: Response): Promise<T> {
     throw new Error(msg)
   }
   return data as T
+}
+
+export async function findExistingSyncPennySpreadsheet(
+  accessToken: string,
+  title = 'SyncPenny 帳本',
+): Promise<{ spreadsheetId: string; spreadsheetTitle: string } | null> {
+  const escapedTitle = title.replace(/'/g, "\\'")
+  const query = `name='${escapedTitle}' and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false`
+  const url = `${DRIVE_FILES_API}?q=${encodeURIComponent(query)}&fields=files(id,name)&orderBy=modifiedTime desc&pageSize=1`
+
+  const res = await fetch(url, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  })
+
+  const data = await parseGoogleResponse<{
+    files?: Array<{ id?: string; name?: string }>
+  }>(res)
+
+  const file = data.files?.[0]
+  if (!file?.id) return null
+  return {
+    spreadsheetId: file.id,
+    spreadsheetTitle: file.name || title,
+  }
+}
+
+export async function findOrCreateSyncPennySpreadsheet(
+  accessToken: string,
+  title = 'SyncPenny 帳本',
+  sheetName = 'Transactions',
+): Promise<{
+  spreadsheetId: string
+  spreadsheetTitle: string
+  sheetName: string
+  created: boolean
+}> {
+  const existing = await findExistingSyncPennySpreadsheet(accessToken, title)
+  if (existing) {
+    return {
+      spreadsheetId: existing.spreadsheetId,
+      spreadsheetTitle: existing.spreadsheetTitle,
+      sheetName,
+      created: false,
+    }
+  }
+
+  const created = await createSyncPennySpreadsheet(accessToken, title, sheetName)
+  return { ...created, created: true }
 }
 
 export async function createSyncPennySpreadsheet(
