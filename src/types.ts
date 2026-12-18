@@ -2,9 +2,12 @@ export type TransactionType = 'expense' | 'income' | 'transfer'
 
 export type AccountType = 'cash' | 'bank' | 'ewallet' | 'credit'
 
+export type AccountPolarity = 'asset' | 'liability'
+
 export interface Account {
   id: string
   name: string
+  polarity: AccountPolarity
   type: AccountType
   initialBalance: number
   currency: string
@@ -40,10 +43,20 @@ export const ACCOUNT_TYPE_LABELS: Record<AccountType, string> = {
   credit: '信用卡',
 }
 
+export const ACCOUNT_POLARITY_LABELS: Record<AccountPolarity, string> = {
+  asset: '正項帳戶',
+  liability: '負項帳戶',
+}
+
+export function defaultPolarityForAccountType(type: AccountType): AccountPolarity {
+  return type === 'credit' ? 'liability' : 'asset'
+}
+
 export const DEFAULT_ACCOUNTS: Account[] = [
   {
     id: 'ACC-CASH',
     name: '現金錢包',
+    polarity: 'asset',
     type: 'cash',
     initialBalance: 0,
     currency: 'TWD',
@@ -53,6 +66,7 @@ export const DEFAULT_ACCOUNTS: Account[] = [
   {
     id: 'ACC-BANK',
     name: '銀行帳戶',
+    polarity: 'asset',
     type: 'bank',
     initialBalance: 0,
     currency: 'TWD',
@@ -62,6 +76,7 @@ export const DEFAULT_ACCOUNTS: Account[] = [
   {
     id: 'ACC-CREDIT',
     name: '信用卡',
+    polarity: 'liability',
     type: 'credit',
     initialBalance: 0,
     currency: 'TWD',

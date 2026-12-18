@@ -1,6 +1,7 @@
 import {
   type Account,
   DEFAULT_ACCOUNTS,
+  defaultPolarityForAccountType,
   type SyncConfig,
   type Transaction,
 } from './types'
@@ -46,15 +47,23 @@ export function loadAccounts(): Account[] {
     if (!raw) return DEFAULT_ACCOUNTS
     const parsed = JSON.parse(raw)
     if (!Array.isArray(parsed) || parsed.length === 0) return DEFAULT_ACCOUNTS
-    return (parsed as Partial<Account>[]).map((acc) => ({
-      id: acc.id || `ACC-${Date.now()}`,
-      name: acc.name || '未命名帳戶',
-      type: acc.type || 'cash',
-      initialBalance: Number(acc.initialBalance) || 0,
-      currency: acc.currency || 'TWD',
-      isArchived: Boolean(acc.isArchived),
-      note: acc.note || '',
-    }))
+    return (parsed as Partial<Account>[]).map((acc) => {
+      const accType = acc.type || 'cash'
+      const polarity =
+        acc.polarity === 'asset' || acc.polarity === 'liability'
+          ? acc.polarity
+          : defaultPolarityForAccountType(accType)
+      return {
+        id: acc.id || `ACC-${Date.now()}`,
+        name: acc.name || '未命名帳戶',
+        polarity,
+        type: accType,
+        initialBalance: Number(acc.initialBalance) || 0,
+        currency: acc.currency || 'TWD',
+        isArchived: Boolean(acc.isArchived),
+        note: acc.note || '',
+      }
+    })
   } catch {
     return DEFAULT_ACCOUNTS
   }

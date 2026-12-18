@@ -21,10 +21,13 @@ import {
   saveTransactions,
 } from './storage'
 import {
+  ACCOUNT_POLARITY_LABELS,
   ACCOUNT_TYPE_LABELS,
   type Account,
+  type AccountPolarity,
   type AccountType,
   DEFAULT_ACCOUNTS,
+  defaultPolarityForAccountType,
   EXPENSE_CATEGORIES,
   INCOME_CATEGORIES,
   type SyncConfig,
@@ -77,6 +80,7 @@ function App() {
   // New account form state
   const [accName, setAccName] = useState('')
   const [accType, setAccType] = useState<AccountType>('bank')
+  const [accPolarity, setAccPolarity] = useState<AccountPolarity>('asset')
   const [accInitialBalance, setAccInitialBalance] = useState('0')
   const [accNote, setAccNote] = useState('')
 
@@ -137,6 +141,18 @@ function App() {
     }
     return balances
   }, [accounts, transactions])
+
+  const accountSummary = useMemo(() => {
+    let assets = 0
+    let liabilities = 0
+    for (const acc of accounts) {
+      if (acc.isArchived) continue
+      const bal = accountBalances.get(acc.id) ?? acc.initialBalance
+      if (acc.polarity === 'liability') liabilities += bal
+      else assets += bal
+    }
+    return { assets, liabilities, netWorth: assets + liabilities }
+  }, [accounts, accountBalances])
 
   const updateConfig = (patch: Partial<SyncConfig>) => {
     setConfig((prev) => {
@@ -415,6 +431,7 @@ function App() {
     const newAcc: Account = {
       id: `ACC-${Date.now()}`,
       name: trimmedName,
+      polarity: accPolarity,
       type: accType,
       initialBalance: Number.isFinite(parsedInitial) ? parsedInitial : 0,
       currency: 'TWD',
@@ -425,6 +442,8 @@ function App() {
     const nextAccounts = [...accounts, newAcc]
     updateAccounts(nextAccounts)
     setAccName('')
+    setAccType('bank')
+    setAccPolarity('asset')
     setAccInitialBalance('0')
     setAccNote('')
     await pushAccountsIfConnected(nextAccounts, `已新增帳戶「${trimmedName}」`)
@@ -705,6 +724,26 @@ function App() {
       {tab === 'accounts' && (
         <>
           <section className="card">
+            <h2 className="card-title">資產與負債概況</h2>
+            <div className="summary-grid">
+              <div className="summary-box">
+                <div className="summary-label">正項帳戶</div>
+                <div className="summary-value income">${accountSummary.assets.toLocaleString()}</div>
+              </div>
+              <div className="summary-box">
+                <div className="summary-label">負項帳戶</div>
+                <div className="summary-value expense">
+                  ${accountSummary.liabilities.toLocaleString()}
+                </div>
+              </div>
+              <div className="summary-box">
+                <div className="summary-label">淨資產</div>
+                <div className="summary-value">${accountSummary.netWorth.toLocaleString()}</div>
+              </div>
+            </div>
+          </section>
+
+          <section className="card">
             <h2 className="card-title">帳戶總覽 ({accounts.length})</h2>
             <div className="tx-list">
               {accounts.map((acc) => {
@@ -714,6 +753,9 @@ function App() {
                     <div className="tx-left">
                       <div className="tx-title">
                         <span>{acc.name}</span>
+                        <span className={`badge ${acc.polarity === 'liability' ? 'pending' : 'synced'}`}>
+                          {ACCOUNT_POLARITY_LABELS[acc.polarity]}
+                        </span>
                         <span className="badge synced">{ACCOUNT_TYPE_LABELS[acc.type]}</span>
                         {acc.isArchived && <span className="badge pending">已封存</span>}
                       </div>
@@ -762,7 +804,11 @@ function App() {
                   id="acc-type"
                   className="select"
                   value={accType}
-                  onChange={(e) => setAccType(e.target.value as AccountType)}
+                  onChange={(e) => {
+                    const nextType = e.target.value as AccountType
+                    setAccType(nextType)
+                    setAccPolarity(defaultPolarityForAccountType(nextType))
+                  }}
                 >
                   {(Object.keys(ACCOUNT_TYPE_LABELS) as AccountType[]).map((key) => (
                     <option key={key} value={key}>
@@ -771,6 +817,19 @@ function App() {
                   ))}
                 </select>
               </div>
+            </div>
+
+            <div className="field">
+              <label htmlFor="acc-polarity">帳戶性質（正項 / 負項）</label>
+              <select
+                id="acc-polarity"
+                className="select"
+                value={accPolarity}
+                onChange={(e) => setAccPolarity(e.target.value as AccountPolarity)}
+              >
+                <option value="asset">正項帳戶（資產：現金、銀行、電子錢包）</option>
+                <option value="liability">負項帳戶（負債：信用卡、貸款）</option>
+              </select>
             </div>
 
             <div className="row-2">
