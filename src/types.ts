@@ -29,12 +29,21 @@ export interface Transaction {
   synced: boolean
 }
 
+export interface CategoryItem {
+  id: string
+  name: string
+  txType: TransactionType
+  isArchived: boolean
+  sortOrder: number
+}
+
 export interface SyncConfig {
   clientId: string
   spreadsheetId: string
   spreadsheetTitle: string
   sheetName: string
   accountsSheetName: string
+  categoriesSheetName: string
 }
 
 export const ACCOUNT_TYPE_LABELS: Record<AccountType, string> = {
@@ -111,3 +120,27 @@ export const TRANSFER_CATEGORIES = [
   '提款 / 存款',
   '資金調撥',
 ] as const
+
+export const DEFAULT_CATEGORIES: CategoryItem[] = [
+  ...EXPENSE_CATEGORIES.map((name, idx) => ({
+    id: `CAT-EXP-${idx + 1}`,
+    name,
+    txType: 'expense' as const,
+    isArchived: false,
+    sortOrder: idx + 1,
+  })),
+  ...INCOME_CATEGORIES.map((name, idx) => ({
+    id: `CAT-INC-${idx + 1}`,
+    name,
+    txType: 'income' as const,
+    isArchived: false,
+    sortOrder: idx + 1,
+  })),
+  ...TRANSFER_CATEGORIES.map((name, idx) => ({
+    id: `CAT-TRF-${idx + 1}`,
+    name,
+    txType: 'transfer' as const,
+    isArchived: false,
+    sortOrder: idx + 1,
+  })),
+]

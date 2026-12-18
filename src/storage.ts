@@ -1,6 +1,8 @@
 import {
   type Account,
+  type CategoryItem,
   DEFAULT_ACCOUNTS,
+  DEFAULT_CATEGORIES,
   defaultPolarityForAccountType,
   type SyncConfig,
   type Transaction,
@@ -8,6 +10,7 @@ import {
 
 const TX_STORAGE_KEY = 'sync_penny_transactions_v1'
 const ACCOUNTS_STORAGE_KEY = 'sync_penny_accounts_v1'
+const CATEGORIES_STORAGE_KEY = 'sync_penny_categories_v1'
 const CONFIG_STORAGE_KEY = 'sync_penny_config_v1'
 
 export const DEFAULT_GOOGLE_CLIENT_ID =
@@ -74,6 +77,33 @@ export function saveAccounts(accounts: Account[]): void {
   localStorage.setItem(ACCOUNTS_STORAGE_KEY, JSON.stringify(accounts))
 }
 
+export function loadCategories(): CategoryItem[] {
+  try {
+    const raw = localStorage.getItem(CATEGORIES_STORAGE_KEY)
+    if (!raw) return DEFAULT_CATEGORIES
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed) || parsed.length === 0) return DEFAULT_CATEGORIES
+    return (parsed as Partial<CategoryItem>[]).map((cat, idx) => ({
+      id: cat.id || `CAT-${Date.now()}-${idx}`,
+      name: cat.name || '未命名分類',
+      txType:
+        cat.txType === 'income'
+          ? 'income'
+          : cat.txType === 'transfer'
+            ? 'transfer'
+            : 'expense',
+      isArchived: Boolean(cat.isArchived),
+      sortOrder: Number(cat.sortOrder) || idx + 1,
+    }))
+  } catch {
+    return DEFAULT_CATEGORIES
+  }
+}
+
+export function saveCategories(categories: CategoryItem[]): void {
+  localStorage.setItem(CATEGORIES_STORAGE_KEY, JSON.stringify(categories))
+}
+
 export function loadSyncConfig(): SyncConfig {
   const envClientId =
     (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined)?.trim() ||
@@ -84,6 +114,7 @@ export function loadSyncConfig(): SyncConfig {
     spreadsheetTitle: '',
     sheetName: 'Transactions',
     accountsSheetName: 'Accounts',
+    categoriesSheetName: 'Categories',
   }
 
   try {
@@ -96,6 +127,7 @@ export function loadSyncConfig(): SyncConfig {
       spreadsheetTitle: parsed.spreadsheetTitle?.trim() || '',
       sheetName: parsed.sheetName?.trim() || 'Transactions',
       accountsSheetName: parsed.accountsSheetName?.trim() || 'Accounts',
+      categoriesSheetName: parsed.categoriesSheetName?.trim() || 'Categories',
     }
   } catch {
     return defaults

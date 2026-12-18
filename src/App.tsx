@@ -8,15 +8,20 @@ import {
 import {
   appendTransactionsToSheet,
   fetchAccountsFromSheet,
+  fetchCategoriesFromSheet,
   fetchTransactionsFromSheet,
   findOrCreateSyncPennySpreadsheet,
+  renameCategoryInTransactionsSheet,
   syncAccountsToSheet,
+  syncCategoriesToSheet,
 } from './google/sheets'
 import {
   loadAccounts,
+  loadCategories,
   loadSyncConfig,
   loadTransactions,
   saveAccounts,
+  saveCategories,
   saveSyncConfig,
   saveTransactions,
 } from './storage'
@@ -26,17 +31,22 @@ import {
   type Account,
   type AccountPolarity,
   type AccountType,
+  type CategoryItem,
   DEFAULT_ACCOUNTS,
+  DEFAULT_CATEGORIES,
   defaultPolarityForAccountType,
-  EXPENSE_CATEGORIES,
-  INCOME_CATEGORIES,
   type SyncConfig,
-  TRANSFER_CATEGORIES,
   type Transaction,
   type TransactionType,
 } from './types'
 
-type Tab = 'add' | 'list' | 'accounts' | 'settings'
+type Tab = 'add' | 'list' | 'accounts' | 'categories' | 'settings'
+
+const TX_TYPE_LABELS: Record<TransactionType, string> = {
+  expense: '支出',
+  income: '收入',
+  transfer: '轉帳',
+}
 
 function getTodayDateString(): string {
   const now = new Date()
@@ -55,6 +65,7 @@ function App() {
   const [tab, setTab] = useState<Tab>('add')
   const [transactions, setTransactions] = useState<Transaction[]>(() => loadTransactions())
   const [accounts, setAccounts] = useState<Account[]>(() => loadAccounts())
+  const [categoriesList, setCategoriesList] = useState<CategoryItem[]>(() => loadCategories())
   const [config, setConfig] = useState<SyncConfig>(() => loadSyncConfig())
   const [authSession, setAuthSession] = useState<AuthSession | null>(null)
   const [busy, setBusy] = useState(false)
@@ -65,7 +76,13 @@ function App() {
   // Transaction form state
   const [txType, setTxType] = useState<TransactionType>('expense')
   const [amountInput, setAmountInput] = useState('')
-  const [category, setCategory] = useState<string>(EXPENSE_CATEGORIES[0])
+  const [category, setCategory] = useState<string>(() => {
+    const loaded = loadCategories()
+    return (
+      loaded.find((c) => c.txType === 'expense' && !c.isArchived)?.name ||
+      DEFAULT_CATEGORIES[0].name
+    )
+  })
   const [date, setDate] = useState<string>(getTodayDateString())
   const [accountId, setAccountId] = useState<string>(() => {
     const loaded = loadAccounts()
@@ -85,12 +102,34 @@ function App() {
   const [accInitialBalance, setAccInitialBalance] = useState('0')
   const [accNote, setAccNote] = useState('')
 
-  const categories =
-    txType === 'expense'
-      ? EXPENSE_CATEGORIES
-      : txType === 'income'
-        ? INCOME_CATEGORIES
-        : TRANSFER_CATEGORIES
+  // Category management state
+  const [catManageType, setCatManageType] = useState<TransactionType>('expense')
+  const [newCatName, setNewCatName] = useState('')
+  const [editingCatId, setEditingCatId] = useState<string | null>(null)
+  const [editingCatName, setEditingCatName] = useState('')
+
+  const activeCategories = useMemo(
+    () =>
+      categoriesList
+        .filter((c) => c.txType === txType && !c.isArchived)
+        .sort((a, b) => a.sortOrder - b.sortOrder),
+    [categoriesList, txType],
+  )
+  const managedCategories = useMemo(
+    () =>
+      categoriesList
+        .filter((c) => c.txType === catManageType)
+        .sort((a, b) => a.sortOrder - b.sortOrder),
+    [categoriesList, catManageType],
+  )
+  const categoryUsageCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const tx of transactions) {
+      const key = `${tx.type}::${tx.category}`
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
+    return counts
+  }, [transactions])
   const activeAccounts = useMemo(() => accounts.filter((a) => !a.isArchived), [accounts])
   const parentAccounts = useMemo(
     () => activeAccounts.filter((a) => !a.parentId),
@@ -198,15 +237,15 @@ function App() {
     saveAccounts(next)
   }
 
+  const updateCategories = (next: CategoryItem[]) => {
+    setCategoriesList(next)
+    saveCategories(next)
+  }
+
   const handleTypeChange = (nextType: TransactionType) => {
     setTxType(nextType)
-    setCategory(
-      nextType === 'expense'
-        ? EXPENSE_CATEGORIES[0]
-        : nextType === 'income'
-          ? INCOME_CATEGORIES[0]
-          : TRANSFER_CATEGORIES[0],
-    )
+    const firstActive = categoriesList.find((c) => c.txType === nextType && !c.isArchived)
+    setCategory(firstActive?.name || '')
   }
 
   const handleGoogleSignIn = async () => {
@@ -221,6 +260,7 @@ function App() {
         'SyncPenny 帳本',
         config.sheetName || 'Transactions',
         config.accountsSheetName || 'Accounts',
+        config.categoriesSheetName || 'Categories',
       )
 
       if (!config.spreadsheetId.trim()) {
@@ -229,26 +269,42 @@ function App() {
           spreadsheetTitle: sheet.spreadsheetTitle,
           sheetName: sheet.sheetName,
           accountsSheetName: sheet.accountsSheetName,
+          categoriesSheetName: sheet.categoriesSheetName,
         })
       }
 
       if (sheet.created) {
-        await syncAccountsToSheet(
-          session.accessToken,
-          sheet.spreadsheetId,
-          sheet.accountsSheetName,
-          accounts,
-        )
+        await Promise.all([
+          syncAccountsToSheet(
+            session.accessToken,
+            sheet.spreadsheetId,
+            sheet.accountsSheetName,
+            accounts,
+          ),
+          syncCategoriesToSheet(
+            session.accessToken,
+            sheet.spreadsheetId,
+            sheet.categoriesSheetName,
+            categoriesList,
+          ),
+        ])
         setNotice({
           kind: 'success',
           text: `已登入 Google 並自動建立專屬試算表「${sheet.spreadsheetTitle}」，設定完成！`,
         })
       } else {
-        const remoteAccounts = await fetchAccountsFromSheet(
-          session.accessToken,
-          sheet.spreadsheetId,
-          sheet.accountsSheetName,
-        )
+        const [remoteAccounts, remoteCategories] = await Promise.all([
+          fetchAccountsFromSheet(
+            session.accessToken,
+            sheet.spreadsheetId,
+            sheet.accountsSheetName,
+          ),
+          fetchCategoriesFromSheet(
+            session.accessToken,
+            sheet.spreadsheetId,
+            sheet.categoriesSheetName,
+          ),
+        ])
         if (remoteAccounts.length > 0) {
           updateAccounts(remoteAccounts)
         } else {
@@ -257,6 +313,16 @@ function App() {
             sheet.spreadsheetId,
             sheet.accountsSheetName,
             accounts,
+          )
+        }
+        if (remoteCategories.length > 0) {
+          updateCategories(remoteCategories)
+        } else {
+          await syncCategoriesToSheet(
+            session.accessToken,
+            sheet.spreadsheetId,
+            sheet.categoriesSheetName,
+            categoriesList,
           )
         }
         setNotice({
@@ -333,7 +399,7 @@ function App() {
     setBusy(true)
     if (!silent) setNotice(null)
     try {
-      const [remoteTx, remoteAccounts] = await Promise.all([
+      const [remoteTx, remoteAccounts, remoteCategories] = await Promise.all([
         fetchTransactionsFromSheet(
           authSession.accessToken,
           config.spreadsheetId.trim(),
@@ -344,10 +410,18 @@ function App() {
           config.spreadsheetId.trim(),
           config.accountsSheetName.trim() || 'Accounts',
         ),
+        fetchCategoriesFromSheet(
+          authSession.accessToken,
+          config.spreadsheetId.trim(),
+          config.categoriesSheetName.trim() || 'Categories',
+        ),
       ])
 
       if (remoteAccounts.length > 0) {
         updateAccounts(remoteAccounts)
+      }
+      if (remoteCategories.length > 0) {
+        updateCategories(remoteCategories)
       }
 
       const remoteIds = new Set(remoteTx.map((r) => r.id))
@@ -394,11 +468,18 @@ function App() {
       }
     }
 
+    const selectedCategory =
+      activeCategories.find((c) => c.name === category)?.name || activeCategories[0]?.name
+    if (!selectedCategory) {
+      setNotice({ kind: 'error', text: '目前沒有可用的分類，請先到「分類」頁新增或啟用分類' })
+      return
+    }
+
     const newTx: Transaction = {
-      id: generateTransactionId(date, category),
+      id: generateTransactionId(date, selectedCategory),
       date,
       type: txType,
-      category,
+      category: selectedCategory,
       amount: parsedAmount,
       accountId: sourceAccountId,
       toAccountId: txType === 'transfer' ? toAccountId : '',
@@ -488,6 +569,162 @@ function App() {
     )
   }
 
+  const pushCategoriesIfConnected = async (nextCategories: CategoryItem[], successText: string) => {
+    if (!authSession || !isAuthValid || !config.spreadsheetId.trim()) {
+      setNotice({ kind: 'info', text: `${successText}（尚未連線 Google，已先存於本機）` })
+      return
+    }
+    setBusy(true)
+    try {
+      await syncCategoriesToSheet(
+        authSession.accessToken,
+        config.spreadsheetId.trim(),
+        config.categoriesSheetName.trim() || 'Categories',
+        nextCategories,
+      )
+      setNotice({ kind: 'success', text: `${successText}，已同步至 Google Sheet` })
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : '分類同步失敗，已先存於本機',
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleAddCategory = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const trimmed = newCatName.trim()
+    if (!trimmed) {
+      setNotice({ kind: 'error', text: '請輸入分類名稱' })
+      return
+    }
+    const duplicated = categoriesList.some(
+      (c) => c.txType === catManageType && c.name === trimmed,
+    )
+    if (duplicated) {
+      setNotice({ kind: 'error', text: `「${TX_TYPE_LABELS[catManageType]}」已有相同名稱的分類` })
+      return
+    }
+
+    const maxOrder = categoriesList
+      .filter((c) => c.txType === catManageType)
+      .reduce((max, c) => Math.max(max, c.sortOrder), 0)
+
+    const newCat: CategoryItem = {
+      id: `CAT-${Date.now()}`,
+      name: trimmed,
+      txType: catManageType,
+      isArchived: false,
+      sortOrder: maxOrder + 1,
+    }
+    const nextCategories = [...categoriesList, newCat]
+    updateCategories(nextCategories)
+    setNewCatName('')
+    if (txType === catManageType && !category) {
+      setCategory(trimmed)
+    }
+    await pushCategoriesIfConnected(nextCategories, `已新增分類「${trimmed}」`)
+  }
+
+  const handleSaveRenameCategory = async (target: CategoryItem) => {
+    const trimmed = editingCatName.trim()
+    if (!trimmed) {
+      setNotice({ kind: 'error', text: '分類名稱不能為空' })
+      return
+    }
+    if (trimmed === target.name) {
+      setEditingCatId(null)
+      return
+    }
+    const duplicated = categoriesList.some(
+      (c) => c.id !== target.id && c.txType === target.txType && c.name === trimmed,
+    )
+    if (duplicated) {
+      setNotice({ kind: 'error', text: `「${TX_TYPE_LABELS[target.txType]}」已有相同名稱的分類` })
+      return
+    }
+
+    const nextCategories = categoriesList.map((c) =>
+      c.id === target.id ? { ...c, name: trimmed } : c,
+    )
+    updateCategories(nextCategories)
+
+    let localUpdatedCount = 0
+    const nextTransactions = transactions.map((tx) => {
+      if (tx.type === target.txType && tx.category === target.name) {
+        localUpdatedCount += 1
+        return { ...tx, category: trimmed }
+      }
+      return tx
+    })
+    if (localUpdatedCount > 0) {
+      updateTransactions(nextTransactions)
+    }
+
+    if (txType === target.txType && category === target.name) {
+      setCategory(trimmed)
+    }
+    setEditingCatId(null)
+
+    if (!authSession || !isAuthValid || !config.spreadsheetId.trim()) {
+      setNotice({
+        kind: 'info',
+        text: `已將「${target.name}」更名為「${trimmed}」（本機更新 ${localUpdatedCount} 筆紀錄，尚未連線 Google）`,
+      })
+      return
+    }
+
+    setBusy(true)
+    try {
+      await syncCategoriesToSheet(
+        authSession.accessToken,
+        config.spreadsheetId.trim(),
+        config.categoriesSheetName.trim() || 'Categories',
+        nextCategories,
+      )
+      const remoteUpdatedCount = await renameCategoryInTransactionsSheet(
+        authSession.accessToken,
+        config.spreadsheetId.trim(),
+        config.sheetName.trim() || 'Transactions',
+        target.txType,
+        target.name,
+        trimmed,
+      )
+      setNotice({
+        kind: 'success',
+        text: `已將「${target.name}」更名為「${trimmed}」，並同步更新試算表內 ${remoteUpdatedCount} 筆既有紀錄`,
+      })
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : '分類更名同步失敗',
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleToggleArchiveCategory = async (cat: CategoryItem) => {
+    const nextCategories = categoriesList.map((item) =>
+      item.id === cat.id ? { ...item, isArchived: !item.isArchived } : item,
+    )
+    updateCategories(nextCategories)
+
+    if (!cat.isArchived && txType === cat.txType && category === cat.name) {
+      const fallback = nextCategories.find((c) => c.txType === cat.txType && !c.isArchived)
+      setCategory(fallback?.name || '')
+    }
+
+    await pushCategoriesIfConnected(
+      nextCategories,
+      cat.isArchived
+        ? `已啟用分類「${cat.name}」`
+        : `已封存分類「${cat.name}」（既有紀錄完整保留）`,
+    )
+  }
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -572,18 +809,22 @@ function App() {
 
           <div className="field">
             <label>分類</label>
-            <div className="chips">
-              {categories.map((cat) => (
-                <button
-                  key={cat}
-                  type="button"
-                  className={`chip ${category === cat ? 'selected' : ''}`}
-                  onClick={() => setCategory(cat)}
-                >
-                  {cat}
-                </button>
-              ))}
-            </div>
+            {activeCategories.length === 0 ? (
+              <p className="helper">此類型目前無可用分類，請先到「分類」頁新增或啟用。</p>
+            ) : (
+              <div className="chips">
+                {activeCategories.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    className={`chip ${category === cat.name ? 'selected' : ''}`}
+                    onClick={() => setCategory(cat.name)}
+                  >
+                    {cat.name}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="row-2">
@@ -967,6 +1208,138 @@ function App() {
         </>
       )}
 
+      {tab === 'categories' && (
+        <>
+          <form className="card" onSubmit={handleAddCategory}>
+            <h2 className="card-title">新增分類</h2>
+            <div className="segmented">
+              <button
+                type="button"
+                className={catManageType === 'expense' ? 'active expense' : ''}
+                onClick={() => {
+                  setCatManageType('expense')
+                  setEditingCatId(null)
+                }}
+              >
+                支出
+              </button>
+              <button
+                type="button"
+                className={catManageType === 'income' ? 'active income' : ''}
+                onClick={() => {
+                  setCatManageType('income')
+                  setEditingCatId(null)
+                }}
+              >
+                收入
+              </button>
+              <button
+                type="button"
+                className={catManageType === 'transfer' ? 'active transfer' : ''}
+                onClick={() => {
+                  setCatManageType('transfer')
+                  setEditingCatId(null)
+                }}
+              >
+                轉帳
+              </button>
+            </div>
+            <div style={{ display: 'flex', gap: '8px' }}>
+              <input
+                className="input"
+                type="text"
+                maxLength={24}
+                placeholder={`輸入新的${TX_TYPE_LABELS[catManageType]}分類名稱`}
+                value={newCatName}
+                onChange={(e) => setNewCatName(e.target.value)}
+                required
+              />
+              <button type="submit" className="btn btn-primary" disabled={busy}>
+                新增
+              </button>
+            </div>
+          </form>
+
+          <section className="card">
+            <h2 className="card-title">
+              {TX_TYPE_LABELS[catManageType]}分類清單 ({managedCategories.length})
+            </h2>
+            <p className="helper">
+              改名會同步更新既有交易紀錄；封存（Soft Delete）後不再顯示於記帳選單，但歷史紀錄仍完整保留。
+            </p>
+            <div className="tx-list">
+              {managedCategories.map((cat) => {
+                const usedCount = categoryUsageCounts.get(`${cat.txType}::${cat.name}`) ?? 0
+                const isEditing = editingCatId === cat.id
+                return (
+                  <div key={cat.id} className="tx-item">
+                    <div className="tx-left" style={{ flex: 1 }}>
+                      {isEditing ? (
+                        <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                          <input
+                            className="input"
+                            type="text"
+                            maxLength={24}
+                            value={editingCatName}
+                            onChange={(e) => setEditingCatName(e.target.value)}
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            disabled={busy}
+                            onClick={() => handleSaveRenameCategory(cat)}
+                          >
+                            儲存
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            onClick={() => setEditingCatId(null)}
+                          >
+                            取消
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="tx-title">
+                            <span>{cat.name}</span>
+                            {cat.isArchived && <span className="badge pending">已封存</span>}
+                          </div>
+                          <div className="tx-meta">已使用 {usedCount} 筆紀錄</div>
+                        </>
+                      )}
+                    </div>
+                    {!isEditing && (
+                      <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={busy}
+                          onClick={() => {
+                            setEditingCatId(cat.id)
+                            setEditingCatName(cat.name)
+                          }}
+                        >
+                          改名
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-sm"
+                          disabled={busy}
+                          onClick={() => handleToggleArchiveCategory(cat)}
+                        >
+                          {cat.isArchived ? '啟用' : '封存'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          </section>
+        </>
+      )}
+
       {tab === 'settings' && (
         <section className="card">
           <h2 className="card-title">Google 帳戶設定</h2>
@@ -1035,6 +1408,13 @@ function App() {
             onClick={() => handleSelectTab('accounts')}
           >
             帳戶 ({activeAccounts.length})
+          </button>
+          <button
+            type="button"
+            className={`nav-btn ${tab === 'categories' ? 'active' : ''}`}
+            onClick={() => handleSelectTab('categories')}
+          >
+            分類
           </button>
           <button
             type="button"

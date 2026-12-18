@@ -2,7 +2,9 @@ import {
   type Account,
   type AccountPolarity,
   type AccountType,
+  type CategoryItem,
   DEFAULT_ACCOUNTS,
+  DEFAULT_CATEGORIES,
   defaultPolarityForAccountType,
   type Transaction,
   type TransactionType,
@@ -33,6 +35,14 @@ export const ACCOUNT_HEADERS = [
   '幣別',
   '封存',
   '備註',
+]
+
+export const CATEGORY_HEADERS = [
+  'ID',
+  '分類名稱',
+  '交易類型',
+  '封存',
+  '排序',
 ]
 
 async function parseGoogleResponse<T>(res: Response): Promise<T> {
@@ -77,22 +87,26 @@ export async function findOrCreateSyncPennySpreadsheet(
   title = 'SyncPenny 帳本',
   sheetName = 'Transactions',
   accountsSheetName = 'Accounts',
+  categoriesSheetName = 'Categories',
 ): Promise<{
   spreadsheetId: string
   spreadsheetTitle: string
   sheetName: string
   accountsSheetName: string
+  categoriesSheetName: string
   created: boolean
 }> {
   const existing = await findExistingSyncPennySpreadsheet(accessToken, title)
   if (existing) {
     await ensureSheetTabExists(accessToken, existing.spreadsheetId, accountsSheetName)
+    await ensureSheetTabExists(accessToken, existing.spreadsheetId, categoriesSheetName)
     await writeHeaderRow(accessToken, existing.spreadsheetId, sheetName, SHEET_HEADERS)
     return {
       spreadsheetId: existing.spreadsheetId,
       spreadsheetTitle: existing.spreadsheetTitle,
       sheetName,
       accountsSheetName,
+      categoriesSheetName,
       created: false,
     }
   }
@@ -102,6 +116,7 @@ export async function findOrCreateSyncPennySpreadsheet(
     title,
     sheetName,
     accountsSheetName,
+    categoriesSheetName,
   )
   return { ...created, created: true }
 }
@@ -111,11 +126,13 @@ export async function createSyncPennySpreadsheet(
   title = 'SyncPenny 帳本',
   sheetName = 'Transactions',
   accountsSheetName = 'Accounts',
+  categoriesSheetName = 'Categories',
 ): Promise<{
   spreadsheetId: string
   spreadsheetTitle: string
   sheetName: string
   accountsSheetName: string
+  categoriesSheetName: string
 }> {
   const res = await fetch(SHEETS_API_BASE, {
     method: 'POST',
@@ -128,6 +145,7 @@ export async function createSyncPennySpreadsheet(
       sheets: [
         { properties: { title: sheetName } },
         { properties: { title: accountsSheetName } },
+        { properties: { title: categoriesSheetName } },
       ],
     }),
   })
@@ -139,12 +157,19 @@ export async function createSyncPennySpreadsheet(
 
   await writeHeaderRow(accessToken, created.spreadsheetId, sheetName, SHEET_HEADERS)
   await syncAccountsToSheet(accessToken, created.spreadsheetId, accountsSheetName, DEFAULT_ACCOUNTS)
+  await syncCategoriesToSheet(
+    accessToken,
+    created.spreadsheetId,
+    categoriesSheetName,
+    DEFAULT_CATEGORIES,
+  )
 
   return {
     spreadsheetId: created.spreadsheetId,
     spreadsheetTitle: created.properties?.title || title,
     sheetName,
     accountsSheetName,
+    categoriesSheetName,
   }
 }
 
@@ -418,4 +443,155 @@ export async function fetchTransactionsFromSheet(
         synced: true,
       }
     })
+}
+
+export async function syncCategoriesToSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  categoriesSheetName: string,
+  categories: CategoryItem[],
+): Promise<void> {
+  await ensureSheetTabExists(accessToken, spreadsheetId, categoriesSheetName)
+
+  const clearRange = `${categoriesSheetName}!A:E`
+  await parseGoogleResponse(
+    await fetch(
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(clearRange)}:clear`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+      },
+    ),
+  )
+
+  const rows = [
+    CATEGORY_HEADERS,
+    ...categories.map((cat) => [
+      cat.id,
+      cat.name,
+      cat.txType === 'income' ? '收入' : cat.txType === 'transfer' ? '轉帳' : '支出',
+      cat.isArchived ? 'TRUE' : 'FALSE',
+      cat.sortOrder,
+    ]),
+  ]
+
+  const range = `${categoriesSheetName}!A1:E${rows.length}`
+  await parseGoogleResponse(
+    await fetch(
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
+      {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          range,
+          majorDimension: 'ROWS',
+          values: rows,
+        }),
+      },
+    ),
+  )
+}
+
+export async function fetchCategoriesFromSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  categoriesSheetName: string,
+): Promise<CategoryItem[]> {
+  await ensureSheetTabExists(accessToken, spreadsheetId, categoriesSheetName)
+  const range = `${categoriesSheetName}!A2:E`
+  const res = await fetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
+    {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    },
+  )
+
+  const data = await parseGoogleResponse<{ values?: string[][] }>(res)
+  const rows = data.values ?? []
+  if (rows.length === 0) return []
+
+  return rows
+    .filter((row) => row.length >= 2 && row[0]?.trim() && row[1]?.trim())
+    .map((row, idx): CategoryItem => {
+      const rawType = row[2] ?? ''
+      const txType: TransactionType =
+        rawType === '收入' || rawType === 'income'
+          ? 'income'
+          : rawType === '轉帳' || rawType === 'transfer'
+            ? 'transfer'
+            : 'expense'
+      return {
+        id: row[0].trim(),
+        name: row[1].trim(),
+        txType,
+        isArchived: String(row[3]).toUpperCase() === 'TRUE',
+        sortOrder: Number(row[4]) || idx + 1,
+      }
+    })
+}
+
+export async function renameCategoryInTransactionsSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  sheetName: string,
+  txType: TransactionType,
+  oldName: string,
+  newName: string,
+): Promise<number> {
+  const range = `${sheetName}!C2:D`
+  const res = await fetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
+    {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    },
+  )
+  const data = await parseGoogleResponse<{ values?: string[][] }>(res)
+  const rows = data.values ?? []
+
+  const matchesType = (rawType: string | undefined): boolean => {
+    if (txType === 'income') return rawType === '收入' || rawType === 'income'
+    if (txType === 'transfer') return rawType === '轉帳' || rawType === 'transfer'
+    return rawType === '支出' || rawType === 'expense'
+  }
+
+  const updates: Array<{ range: string; values: [[string]] }> = []
+  rows.forEach((row, index) => {
+    if (matchesType(row[0]) && row[1] === oldName) {
+      const sheetRowNumber = index + 2
+      updates.push({
+        range: `${sheetName}!D${sheetRowNumber}`,
+        values: [[newName]],
+      })
+    }
+  })
+
+  if (updates.length === 0) return 0
+
+  await parseGoogleResponse(
+    await fetch(
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          valueInputOption: 'USER_ENTERED',
+          data: updates,
+        }),
+      },
+    ),
+  )
+
+  return updates.length
 }
