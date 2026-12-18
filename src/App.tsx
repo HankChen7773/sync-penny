@@ -35,6 +35,11 @@ function getTodayDateString(): string {
   return `${y}-${m}-${d}`
 }
 
+function generateTransactionId(dateStr: string, cat: string): string {
+  const compactDate = dateStr.replace(/-/g, '')
+  return `${compactDate}-${cat}-${Date.now()}`
+}
+
 function App() {
   const [tab, setTab] = useState<Tab>('add')
   const [transactions, setTransactions] = useState<Transaction[]>(() => loadTransactions())
@@ -233,7 +238,7 @@ function App() {
     }
 
     const newTx: Transaction = {
-      id: crypto.randomUUID(),
+      id: generateTransactionId(date, category),
       date,
       type: txType,
       category,
