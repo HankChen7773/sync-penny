@@ -313,10 +313,16 @@ function App() {
 
   const [todayLabelDate] = useState<string>(() => getTodayDateString())
   const [yesterdayLabelDate] = useState<string>(() => getYesterdayDateString())
+  const [listFilterDate, setListFilterDate] = useState<string>('')
+  const [selectedAccountId, setSelectedAccountId] = useState<string>('')
 
   const groupedTransactions = useMemo(() => {
+    const source = listFilterDate
+      ? transactions.filter((tx) => tx.date === listFilterDate)
+      : transactions
+
     const groups = new Map<string, Transaction[]>()
-    for (const tx of transactions) {
+    for (const tx of source) {
       const key = tx.date || '未知日期'
       const list = groups.get(key)
       if (list) list.push(tx)
@@ -337,7 +343,28 @@ function App() {
           .reduce((sum, i) => sum + i.amount, 0)
         return { dateKey, label, items, dailyExpense }
       })
-  }, [transactions, todayLabelDate, yesterdayLabelDate])
+  }, [transactions, listFilterDate, todayLabelDate, yesterdayLabelDate])
+
+  const selectedAccountDetails = useMemo(() => {
+    const targetId = selectedAccountId || accounts[0]?.id || ''
+    const target = accounts.find((a) => a.id === targetId)
+    if (!target) return null
+
+    const childIds = target.parentId
+      ? []
+      : accounts.filter((a) => a.parentId === target.id).map((a) => a.id)
+    const scopeIds = new Set([target.id, ...childIds])
+
+    const items = transactions
+      .filter(
+        (tx) =>
+          scopeIds.has(tx.accountId) ||
+          (tx.type === 'transfer' && tx.toAccountId && scopeIds.has(tx.toAccountId)),
+      )
+      .sort((a, b) => b.date.localeCompare(a.date))
+
+    return { account: target, scopeIds, items }
+  }, [selectedAccountId, accounts, transactions])
 
   const accountBalances = useMemo(() => {
     const balances = new Map<string, number>()
@@ -1205,8 +1232,44 @@ function App() {
 
           <section className="card">
             <h2 className="card-title">交易明細</h2>
-            {transactions.length === 0 ? (
-              <p className="helper">目前還沒有記帳資料，快去記下第一筆吧！</p>
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className={`chip ${listFilterDate === '' ? 'selected' : ''}`}
+                onClick={() => setListFilterDate('')}
+              >
+                全部日期
+              </button>
+              <button
+                type="button"
+                className={`chip ${listFilterDate === todayLabelDate ? 'selected' : ''}`}
+                onClick={() => setListFilterDate(todayLabelDate)}
+              >
+                今天
+              </button>
+              <button
+                type="button"
+                className={`chip ${listFilterDate === yesterdayLabelDate ? 'selected' : ''}`}
+                onClick={() => setListFilterDate(yesterdayLabelDate)}
+              >
+                昨天
+              </button>
+              <input
+                aria-label="篩選特定日期"
+                className="input"
+                type="date"
+                style={{ width: 'auto', flex: '1 1 135px', padding: '6px 10px' }}
+                value={listFilterDate}
+                onChange={(e) => setListFilterDate(e.target.value)}
+              />
+            </div>
+
+            {groupedTransactions.length === 0 ? (
+              <p className="helper">
+                {listFilterDate
+                  ? `「${listFilterDate}」沒有交易紀錄`
+                  : '目前還沒有記帳資料，快去記下第一筆吧！'}
+              </p>
             ) : (
               <div className="tx-list">
                 {groupedTransactions.map((group) => (
@@ -1290,9 +1353,10 @@ function App() {
                   const physicalTotal = ownBalance + childrenTotal
 
                   const isParentEditing = editingAccId === parent.id
+                  const isParentSelected = selectedAccountDetails?.account.id === parent.id
                   return (
                     <div key={parent.id} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                      <div className="tx-item">
+                      <div className={`tx-item ${isParentSelected ? 'selected-item' : ''}`}>
                         <div className="tx-left" style={{ flex: 1 }}>
                           {isParentEditing ? (
                             <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
@@ -1348,6 +1412,13 @@ function App() {
                             <div style={{ display: 'flex', gap: '6px' }}>
                               <button
                                 type="button"
+                                className="btn btn-outline btn-sm"
+                                onClick={() => setSelectedAccountId(parent.id)}
+                              >
+                                明細
+                              </button>
+                              <button
+                                type="button"
                                 className="btn btn-secondary btn-sm"
                                 disabled={busy}
                                 onClick={() => {
@@ -1373,10 +1444,11 @@ function App() {
                       {children.map((child) => {
                         const childBal = accountBalances.get(child.id) ?? child.initialBalance
                         const isChildEditing = editingAccId === child.id
+                        const isChildSelected = selectedAccountDetails?.account.id === child.id
                         return (
                           <div
                             key={child.id}
-                            className="tx-item sub-item"
+                            className={`tx-item sub-item ${isChildSelected ? 'selected-item' : ''}`}
                           >
                             <div className="tx-left" style={{ flex: 1 }}>
                               {isChildEditing ? (
@@ -1426,6 +1498,13 @@ function App() {
                                 <div style={{ display: 'flex', gap: '6px' }}>
                                   <button
                                     type="button"
+                                    className="btn btn-outline btn-sm"
+                                    onClick={() => setSelectedAccountId(child.id)}
+                                  >
+                                    明細
+                                  </button>
+                                  <button
+                                    type="button"
                                     className="btn btn-secondary btn-sm"
                                     disabled={busy}
                                     onClick={() => {
@@ -1454,6 +1533,63 @@ function App() {
                 })}
             </div>
           </section>
+
+          {selectedAccountDetails && (
+            <section className="card">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                <h2 className="card-title">
+                  「{accountNameMap.get(selectedAccountDetails.account.id) || selectedAccountDetails.account.name}」交易紀錄 ({selectedAccountDetails.items.length})
+                </h2>
+              </div>
+              {selectedAccountDetails.items.length === 0 ? (
+                <p className="helper">此帳戶目前還沒有任何交易紀錄。</p>
+              ) : (
+                <div className="tx-list">
+                  {selectedAccountDetails.items.map((tx) => {
+                    const isIncomingTransfer =
+                      tx.type === 'transfer' &&
+                      Boolean(tx.toAccountId && selectedAccountDetails.scopeIds.has(tx.toAccountId)) &&
+                      !selectedAccountDetails.scopeIds.has(tx.accountId)
+                    const amountSign =
+                      tx.type === 'income' || isIncomingTransfer
+                        ? '+'
+                        : tx.type === 'expense' || tx.type === 'transfer'
+                          ? '-'
+                          : ''
+                    const amountClass =
+                      tx.type === 'income' || isIncomingTransfer
+                        ? 'income'
+                        : tx.type === 'transfer'
+                          ? 'transfer'
+                          : 'expense'
+
+                    return (
+                      <div key={tx.id} className="tx-item">
+                        <div className="tx-left">
+                          <div className="tx-title">
+                            <span>{tx.category}</span>
+                            {!tx.synced && <span className="badge pending">待同步</span>}
+                          </div>
+                          <div className="tx-meta">
+                            {tx.date} ·{' '}
+                            {tx.type === 'transfer'
+                              ? `${accountNameMap.get(tx.accountId) || tx.accountId} → ${accountNameMap.get(tx.toAccountId || '') || tx.toAccountId || ''}`
+                              : accountNameMap.get(tx.accountId) || tx.accountId}
+                            {tx.note ? ` · ${tx.note}` : ''}
+                          </div>
+                        </div>
+                        <div className="tx-right">
+                          <span className={`tx-amount ${amountClass}`}>
+                            {amountSign}${tx.amount.toLocaleString()}
+                          </span>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </section>
+          )}
 
           <form className="card" onSubmit={handleAddAccount}>
             <h2 className="card-title">新增帳戶 / 虛擬子帳戶</h2>
