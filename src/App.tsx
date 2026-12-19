@@ -314,7 +314,10 @@ function App() {
   const [todayLabelDate] = useState<string>(() => getTodayDateString())
   const [yesterdayLabelDate] = useState<string>(() => getYesterdayDateString())
   const [listFilterDate, setListFilterDate] = useState<string>('')
-  const [selectedAccountId, setSelectedAccountId] = useState<string>('')
+  const [detailAccountId, setDetailAccountId] = useState<string>('')
+  const [detailCategoryId, setDetailCategoryId] = useState<string>('')
+  const [showAddAccountModal, setShowAddAccountModal] = useState(false)
+  const [showAddCategoryModal, setShowAddCategoryModal] = useState(false)
 
   const groupedTransactions = useMemo(() => {
     const source = listFilterDate
@@ -346,8 +349,8 @@ function App() {
   }, [transactions, listFilterDate, todayLabelDate, yesterdayLabelDate])
 
   const selectedAccountDetails = useMemo(() => {
-    const targetId = selectedAccountId || accounts[0]?.id || ''
-    const target = accounts.find((a) => a.id === targetId)
+    if (!detailAccountId) return null
+    const target = accounts.find((a) => a.id === detailAccountId)
     if (!target) return null
 
     const childIds = target.parentId
@@ -364,7 +367,27 @@ function App() {
       .sort((a, b) => b.date.localeCompare(a.date))
 
     return { account: target, scopeIds, items }
-  }, [selectedAccountId, accounts, transactions])
+  }, [detailAccountId, accounts, transactions])
+
+  const selectedCategoryDetails = useMemo(() => {
+    if (!detailCategoryId) return null
+    const target = categoriesList.find((c) => c.id === detailCategoryId)
+    if (!target) return null
+
+    const childNames = target.parentId
+      ? []
+      : categoriesList
+          .filter((c) => c.parentId === target.id && c.txType === target.txType)
+          .map((c) => c.name)
+    const scopeNames = new Set([target.name, ...childNames])
+
+    const items = transactions
+      .filter((tx) => tx.type === target.txType && scopeNames.has(tx.category))
+      .sort((a, b) => b.date.localeCompare(a.date))
+
+    const totalAmount = items.reduce((sum, tx) => sum + tx.amount, 0)
+    return { category: target, items, totalAmount }
+  }, [detailCategoryId, categoriesList, transactions])
 
   const accountBalances = useMemo(() => {
     const balances = new Map<string, number>()
@@ -756,6 +779,7 @@ function App() {
     setAccPolarity('asset')
     setAccInitialBalance('0')
     setAccNote('')
+    setShowAddAccountModal(false)
     await pushAccountsIfConnected(nextAccounts, `已新增帳戶「${trimmedName}」`)
   }
 
@@ -863,6 +887,7 @@ function App() {
     updateCategories(nextCategories)
     setNewCatName('')
     setNewCatParentId('')
+    setShowAddCategoryModal(false)
     if (txType === catManageType && !category) {
       setCategory(trimmed)
     }
@@ -1339,7 +1364,16 @@ function App() {
           </section>
 
           <section className="card">
-            <h2 className="card-title">帳戶總覽 ({accounts.length})</h2>
+            <div className="section-header">
+              <h2 className="card-title">帳戶總覽 ({accounts.length})</h2>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => setShowAddAccountModal(true)}
+              >
+                + 新增帳戶
+              </button>
+            </div>
             <div className="tx-list">
               {accounts
                 .filter((acc) => !acc.parentId)
@@ -1353,10 +1387,9 @@ function App() {
                   const physicalTotal = ownBalance + childrenTotal
 
                   const isParentEditing = editingAccId === parent.id
-                  const isParentSelected = selectedAccountDetails?.account.id === parent.id
                   return (
                     <div key={parent.id} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                      <div className={`tx-item ${isParentSelected ? 'selected-item' : ''}`}>
+                      <div className="tx-item">
                         <div className="tx-left" style={{ flex: 1 }}>
                           {isParentEditing ? (
                             <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
@@ -1413,7 +1446,7 @@ function App() {
                               <button
                                 type="button"
                                 className="btn btn-outline btn-sm"
-                                onClick={() => setSelectedAccountId(parent.id)}
+                                onClick={() => setDetailAccountId(parent.id)}
                               >
                                 明細
                               </button>
@@ -1444,11 +1477,10 @@ function App() {
                       {children.map((child) => {
                         const childBal = accountBalances.get(child.id) ?? child.initialBalance
                         const isChildEditing = editingAccId === child.id
-                        const isChildSelected = selectedAccountDetails?.account.id === child.id
                         return (
                           <div
                             key={child.id}
-                            className={`tx-item sub-item ${isChildSelected ? 'selected-item' : ''}`}
+                            className="tx-item sub-item"
                           >
                             <div className="tx-left" style={{ flex: 1 }}>
                               {isChildEditing ? (
@@ -1499,7 +1531,7 @@ function App() {
                                   <button
                                     type="button"
                                     className="btn btn-outline btn-sm"
-                                    onClick={() => setSelectedAccountId(child.id)}
+                                    onClick={() => setDetailAccountId(child.id)}
                                   >
                                     明細
                                   </button>
@@ -1533,252 +1565,61 @@ function App() {
                 })}
             </div>
           </section>
-
-          {selectedAccountDetails && (
-            <section className="card">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-                <h2 className="card-title">
-                  「{accountNameMap.get(selectedAccountDetails.account.id) || selectedAccountDetails.account.name}」交易紀錄 ({selectedAccountDetails.items.length})
-                </h2>
-              </div>
-              {selectedAccountDetails.items.length === 0 ? (
-                <p className="helper">此帳戶目前還沒有任何交易紀錄。</p>
-              ) : (
-                <div className="tx-list">
-                  {selectedAccountDetails.items.map((tx) => {
-                    const isIncomingTransfer =
-                      tx.type === 'transfer' &&
-                      Boolean(tx.toAccountId && selectedAccountDetails.scopeIds.has(tx.toAccountId)) &&
-                      !selectedAccountDetails.scopeIds.has(tx.accountId)
-                    const amountSign =
-                      tx.type === 'income' || isIncomingTransfer
-                        ? '+'
-                        : tx.type === 'expense' || tx.type === 'transfer'
-                          ? '-'
-                          : ''
-                    const amountClass =
-                      tx.type === 'income' || isIncomingTransfer
-                        ? 'income'
-                        : tx.type === 'transfer'
-                          ? 'transfer'
-                          : 'expense'
-
-                    return (
-                      <div key={tx.id} className="tx-item">
-                        <div className="tx-left">
-                          <div className="tx-title">
-                            <span>{tx.category}</span>
-                            {!tx.synced && <span className="badge pending">待同步</span>}
-                          </div>
-                          <div className="tx-meta">
-                            {tx.date} ·{' '}
-                            {tx.type === 'transfer'
-                              ? `${accountNameMap.get(tx.accountId) || tx.accountId} → ${accountNameMap.get(tx.toAccountId || '') || tx.toAccountId || ''}`
-                              : accountNameMap.get(tx.accountId) || tx.accountId}
-                            {tx.note ? ` · ${tx.note}` : ''}
-                          </div>
-                        </div>
-                        <div className="tx-right">
-                          <span className={`tx-amount ${amountClass}`}>
-                            {amountSign}${tx.amount.toLocaleString()}
-                          </span>
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-            </section>
-          )}
-
-          <form className="card" onSubmit={handleAddAccount}>
-            <h2 className="card-title">新增帳戶 / 虛擬子帳戶</h2>
-            <div className="field">
-              <label htmlFor="acc-parent">上層主帳戶（選填，建立子帳戶用）</label>
-              <select
-                id="acc-parent"
-                className="select"
-                value={accParentId}
-                onChange={(e) => {
-                  const pid = e.target.value
-                  setAccParentId(pid)
-                  const parent = parentAccounts.find((p) => p.id === pid)
-                  if (parent) {
-                    setAccType(parent.type)
-                    setAccPolarity(parent.polarity)
-                  }
-                }}
-              >
-                <option value="">無（建立為主帳戶）</option>
-                {parentAccounts.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}（{ACCOUNT_POLARITY_LABELS[p.polarity]}）
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="row-2">
-              <div className="field">
-                <label htmlFor="acc-name">帳戶名稱</label>
-                <input
-                  id="acc-name"
-                  className="input"
-                  type="text"
-                  placeholder="例如：台新 Richart"
-                  value={accName}
-                  onChange={(e) => setAccName(e.target.value)}
-                  required
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="acc-type">帳戶類型</label>
-                <select
-                  id="acc-type"
-                  className="select"
-                  value={accType}
-                  disabled={Boolean(accParentId)}
-                  onChange={(e) => {
-                    const nextType = e.target.value as AccountType
-                    setAccType(nextType)
-                    setAccPolarity(defaultPolarityForAccountType(nextType))
-                  }}
-                >
-                  {(Object.keys(ACCOUNT_TYPE_LABELS) as AccountType[]).map((key) => (
-                    <option key={key} value={key}>
-                      {ACCOUNT_TYPE_LABELS[key]}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="field">
-              <label htmlFor="acc-polarity">帳戶性質（正項 / 負項）</label>
-              <select
-                id="acc-polarity"
-                className="select"
-                value={accPolarity}
-                disabled={Boolean(accParentId)}
-                onChange={(e) => setAccPolarity(e.target.value as AccountPolarity)}
-              >
-                <option value="asset">正項帳戶（資產：現金、銀行、電子錢包）</option>
-                <option value="liability">負項帳戶（負債：信用卡、貸款）</option>
-              </select>
-              {accParentId && (
-                <p className="helper">子帳戶會自動繼承上層主帳戶的類型與正負性質，無法變更。</p>
-              )}
-            </div>
-
-            <div className="row-2">
-              <div className="field">
-                <label htmlFor="acc-balance">期初餘額</label>
-                <input
-                  id="acc-balance"
-                  className="input"
-                  type="number"
-                  step="any"
-                  value={accInitialBalance}
-                  onChange={(e) => setAccInitialBalance(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="acc-note">備註（選填）</label>
-                <input
-                  id="acc-note"
-                  className="input"
-                  type="text"
-                  placeholder="例如：卡號末四碼"
-                  value={accNote}
-                  onChange={(e) => setAccNote(e.target.value)}
-                />
-              </div>
-            </div>
-
-            <button type="submit" className="btn btn-primary" disabled={busy}>
-              新增帳戶
-            </button>
-          </form>
         </>
       )}
 
       {tab === 'categories' && (
-        <>
-          <form className="card" onSubmit={handleAddCategory}>
-            <h2 className="card-title">新增分類 / 子分類</h2>
-            <div className="segmented">
-              <button
-                type="button"
-                className={catManageType === 'expense' ? 'active expense' : ''}
-                onClick={() => {
-                  setCatManageType('expense')
-                  setNewCatParentId('')
-                  setEditingCatId(null)
-                }}
-              >
-                支出
-              </button>
-              <button
-                type="button"
-                className={catManageType === 'income' ? 'active income' : ''}
-                onClick={() => {
-                  setCatManageType('income')
-                  setNewCatParentId('')
-                  setEditingCatId(null)
-                }}
-              >
-                收入
-              </button>
-              <button
-                type="button"
-                className={catManageType === 'transfer' ? 'active transfer' : ''}
-                onClick={() => {
-                  setCatManageType('transfer')
-                  setNewCatParentId('')
-                  setEditingCatId(null)
-                }}
-              >
-                轉帳
-              </button>
-            </div>
-            <div className="field">
-              <label htmlFor="cat-parent">上層主分類（選填，建立子分類用）</label>
-              <select
-                id="cat-parent"
-                className="select"
-                value={newCatParentId}
-                onChange={(e) => setNewCatParentId(e.target.value)}
-              >
-                <option value="">無（建立為主分類）</option>
-                {parentCategoriesForManage.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div style={{ display: 'flex', gap: '8px' }}>
-              <input
-                className="input"
-                type="text"
-                maxLength={24}
-                placeholder={`輸入新的${TX_TYPE_LABELS[catManageType]}${newCatParentId ? '子分類' : '分類'}名稱`}
-                value={newCatName}
-                onChange={(e) => setNewCatName(e.target.value)}
-                required
-              />
-              <button type="submit" className="btn btn-primary" disabled={busy}>
-                新增
-              </button>
-            </div>
-          </form>
-
-          <section className="card">
+        <section className="card">
+          <div className="section-header">
             <h2 className="card-title">
-              {TX_TYPE_LABELS[catManageType]}分類清單 ({managedCategories.length})
+              {TX_TYPE_LABELS[catManageType]}分類 ({managedCategories.length})
             </h2>
-            <p className="helper">
-              改名會同步更新既有交易紀錄；封存（Soft Delete）後不再顯示於記帳選單，但歷史紀錄仍完整保留。
-            </p>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => setShowAddCategoryModal(true)}
+            >
+              + 新增分類
+            </button>
+          </div>
+          <div className="segmented">
+            <button
+              type="button"
+              className={catManageType === 'expense' ? 'active expense' : ''}
+              onClick={() => {
+                setCatManageType('expense')
+                setNewCatParentId('')
+                setEditingCatId(null)
+              }}
+            >
+              支出
+            </button>
+            <button
+              type="button"
+              className={catManageType === 'income' ? 'active income' : ''}
+              onClick={() => {
+                setCatManageType('income')
+                setNewCatParentId('')
+                setEditingCatId(null)
+              }}
+            >
+              收入
+            </button>
+            <button
+              type="button"
+              className={catManageType === 'transfer' ? 'active transfer' : ''}
+              onClick={() => {
+                setCatManageType('transfer')
+                setNewCatParentId('')
+                setEditingCatId(null)
+              }}
+            >
+              轉帳
+            </button>
+          </div>
+          <p className="helper">
+            改名會同步更新既有交易紀錄；封存（Soft Delete）後不再顯示於記帳選單，但歷史紀錄仍完整保留。
+          </p>
             <div className="tx-list">
               {managedCategories
                 .filter((cat) => !cat.parentId)
@@ -1832,6 +1673,13 @@ function App() {
                         </div>
                         {!isParentEditing && (
                           <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-sm"
+                              onClick={() => setDetailCategoryId(parent.id)}
+                            >
+                              明細
+                            </button>
                             <button
                               type="button"
                               className="btn btn-secondary btn-sm"
@@ -1905,6 +1753,13 @@ function App() {
                               <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
                                 <button
                                   type="button"
+                                  className="btn btn-outline btn-sm"
+                                  onClick={() => setDetailCategoryId(child.id)}
+                                >
+                                  明細
+                                </button>
+                                <button
+                                  type="button"
                                   className="btn btn-secondary btn-sm"
                                   disabled={busy}
                                   onClick={() => {
@@ -1932,7 +1787,355 @@ function App() {
                 })}
             </div>
           </section>
-        </>
+      )}
+
+      {showAddAccountModal && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowAddAccountModal(false)
+          }}
+        >
+          <form className="sheet-modal" onSubmit={handleAddAccount}>
+            <div className="sheet-header">
+              <h2 className="card-title">新增帳戶 / 虛擬子帳戶</h2>
+              <button
+                type="button"
+                className="sheet-close-btn"
+                aria-label="關閉"
+                onClick={() => setShowAddAccountModal(false)}
+              >
+                ✕
+              </button>
+            </div>
+            <div className="field">
+              <label htmlFor="acc-parent">上層主帳戶（選填，建立子帳戶用）</label>
+              <select
+                id="acc-parent"
+                className="select"
+                value={accParentId}
+                onChange={(e) => {
+                  const pid = e.target.value
+                  setAccParentId(pid)
+                  const parent = parentAccounts.find((p) => p.id === pid)
+                  if (parent) {
+                    setAccType(parent.type)
+                    setAccPolarity(parent.polarity)
+                  }
+                }}
+              >
+                <option value="">無（建立為主帳戶）</option>
+                {parentAccounts.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}（{ACCOUNT_POLARITY_LABELS[p.polarity]}）
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="row-2">
+              <div className="field">
+                <label htmlFor="acc-name">帳戶名稱</label>
+                <input
+                  id="acc-name"
+                  className="input"
+                  type="text"
+                  placeholder="例如：台新 Richart"
+                  value={accName}
+                  onChange={(e) => setAccName(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="acc-type">帳戶類型</label>
+                <select
+                  id="acc-type"
+                  className="select"
+                  value={accType}
+                  disabled={Boolean(accParentId)}
+                  onChange={(e) => {
+                    const nextType = e.target.value as AccountType
+                    setAccType(nextType)
+                    setAccPolarity(defaultPolarityForAccountType(nextType))
+                  }}
+                >
+                  {(Object.keys(ACCOUNT_TYPE_LABELS) as AccountType[]).map((key) => (
+                    <option key={key} value={key}>
+                      {ACCOUNT_TYPE_LABELS[key]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="field">
+              <label htmlFor="acc-polarity">帳戶性質（正項 / 負項）</label>
+              <select
+                id="acc-polarity"
+                className="select"
+                value={accPolarity}
+                disabled={Boolean(accParentId)}
+                onChange={(e) => setAccPolarity(e.target.value as AccountPolarity)}
+              >
+                <option value="asset">正項帳戶（資產：現金、銀行、電子錢包）</option>
+                <option value="liability">負項帳戶（負債：信用卡、貸款）</option>
+              </select>
+              {accParentId && (
+                <p className="helper">子帳戶會自動繼承上層主帳戶的類型與正負性質，無法變更。</p>
+              )}
+            </div>
+            <div className="row-2">
+              <div className="field">
+                <label htmlFor="acc-balance">期初餘額</label>
+                <input
+                  id="acc-balance"
+                  className="input"
+                  type="number"
+                  step="any"
+                  value={accInitialBalance}
+                  onChange={(e) => setAccInitialBalance(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="acc-note">備註（選填）</label>
+                <input
+                  id="acc-note"
+                  className="input"
+                  type="text"
+                  placeholder="例如：卡號末四碼"
+                  value={accNote}
+                  onChange={(e) => setAccNote(e.target.value)}
+                />
+              </div>
+            </div>
+            <button type="submit" className="btn btn-primary" disabled={busy}>
+              新增帳戶
+            </button>
+          </form>
+        </div>
+      )}
+
+      {showAddCategoryModal && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowAddCategoryModal(false)
+          }}
+        >
+          <form className="sheet-modal" onSubmit={handleAddCategory}>
+            <div className="sheet-header">
+              <h2 className="card-title">新增分類 / 子分類</h2>
+              <button
+                type="button"
+                className="sheet-close-btn"
+                aria-label="關閉"
+                onClick={() => setShowAddCategoryModal(false)}
+              >
+                ✕
+              </button>
+            </div>
+            <div className="segmented">
+              <button
+                type="button"
+                className={catManageType === 'expense' ? 'active expense' : ''}
+                onClick={() => {
+                  setCatManageType('expense')
+                  setNewCatParentId('')
+                }}
+              >
+                支出
+              </button>
+              <button
+                type="button"
+                className={catManageType === 'income' ? 'active income' : ''}
+                onClick={() => {
+                  setCatManageType('income')
+                  setNewCatParentId('')
+                }}
+              >
+                收入
+              </button>
+              <button
+                type="button"
+                className={catManageType === 'transfer' ? 'active transfer' : ''}
+                onClick={() => {
+                  setCatManageType('transfer')
+                  setNewCatParentId('')
+                }}
+              >
+                轉帳
+              </button>
+            </div>
+            <div className="field">
+              <label htmlFor="cat-parent">上層主分類（選填，建立子分類用）</label>
+              <select
+                id="cat-parent"
+                className="select"
+                value={newCatParentId}
+                onChange={(e) => setNewCatParentId(e.target.value)}
+              >
+                <option value="">無（建立為主分類）</option>
+                {parentCategoriesForManage.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor="cat-name-input">分類名稱</label>
+              <input
+                id="cat-name-input"
+                className="input"
+                type="text"
+                maxLength={24}
+                placeholder={`輸入新的${TX_TYPE_LABELS[catManageType]}${newCatParentId ? '子分類' : '分類'}名稱`}
+                value={newCatName}
+                onChange={(e) => setNewCatName(e.target.value)}
+                required
+              />
+            </div>
+            <button type="submit" className="btn btn-primary" disabled={busy}>
+              新增分類
+            </button>
+          </form>
+        </div>
+      )}
+
+      {selectedAccountDetails && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDetailAccountId('')
+          }}
+        >
+          <div className="sheet-modal">
+            <div className="sheet-header">
+              <h2 className="card-title">
+                「{accountNameMap.get(selectedAccountDetails.account.id) || selectedAccountDetails.account.name}」交易明細 ({selectedAccountDetails.items.length})
+              </h2>
+              <button
+                type="button"
+                className="sheet-close-btn"
+                aria-label="關閉"
+                onClick={() => setDetailAccountId('')}
+              >
+                ✕
+              </button>
+            </div>
+            {selectedAccountDetails.items.length === 0 ? (
+              <p className="helper">此帳戶目前還沒有任何交易紀錄。</p>
+            ) : (
+              <div className="tx-list">
+                {selectedAccountDetails.items.map((tx) => {
+                  const isIncomingTransfer =
+                    tx.type === 'transfer' &&
+                    Boolean(tx.toAccountId && selectedAccountDetails.scopeIds.has(tx.toAccountId)) &&
+                    !selectedAccountDetails.scopeIds.has(tx.accountId)
+                  const amountSign =
+                    tx.type === 'income' || isIncomingTransfer
+                      ? '+'
+                      : tx.type === 'expense' || tx.type === 'transfer'
+                        ? '-'
+                        : ''
+                  const amountClass =
+                    tx.type === 'income' || isIncomingTransfer
+                      ? 'income'
+                      : tx.type === 'transfer'
+                        ? 'transfer'
+                        : 'expense'
+
+                  return (
+                    <div key={tx.id} className="tx-item">
+                      <div className="tx-left">
+                        <div className="tx-title">
+                          <span>{tx.category}</span>
+                          {!tx.synced && <span className="badge pending">待同步</span>}
+                        </div>
+                        <div className="tx-meta">
+                          {tx.date} ·{' '}
+                          {tx.type === 'transfer'
+                            ? `${accountNameMap.get(tx.accountId) || tx.accountId} → ${accountNameMap.get(tx.toAccountId || '') || tx.toAccountId || ''}`
+                            : accountNameMap.get(tx.accountId) || tx.accountId}
+                          {tx.note ? ` · ${tx.note}` : ''}
+                        </div>
+                      </div>
+                      <div className="tx-right">
+                        <span className={`tx-amount ${amountClass}`}>
+                          {amountSign}${tx.amount.toLocaleString()}
+                        </span>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {selectedCategoryDetails && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDetailCategoryId('')
+          }}
+        >
+          <div className="sheet-modal">
+            <div className="sheet-header">
+              <h2 className="card-title">
+                「{selectedCategoryDetails.category.name}」交易明細 ({selectedCategoryDetails.items.length})
+              </h2>
+              <button
+                type="button"
+                className="sheet-close-btn"
+                aria-label="關閉"
+                onClick={() => setDetailCategoryId('')}
+              >
+                ✕
+              </button>
+            </div>
+            <p className="helper">
+              類型：{TX_TYPE_LABELS[selectedCategoryDetails.category.txType]} · 合計金額 $
+              {selectedCategoryDetails.totalAmount.toLocaleString()}
+            </p>
+            {selectedCategoryDetails.items.length === 0 ? (
+              <p className="helper">此分類目前還沒有任何交易紀錄。</p>
+            ) : (
+              <div className="tx-list">
+                {selectedCategoryDetails.items.map((tx) => (
+                  <div key={tx.id} className="tx-item">
+                    <div className="tx-left">
+                      <div className="tx-title">
+                        <span>{tx.category}</span>
+                        {!tx.synced && <span className="badge pending">待同步</span>}
+                      </div>
+                      <div className="tx-meta">
+                        {tx.date} ·{' '}
+                        {tx.type === 'transfer'
+                          ? `${accountNameMap.get(tx.accountId) || tx.accountId} → ${accountNameMap.get(tx.toAccountId || '') || tx.toAccountId || ''}`
+                          : accountNameMap.get(tx.accountId) || tx.accountId}
+                        {tx.note ? ` · ${tx.note}` : ''}
+                      </div>
+                    </div>
+                    <div className="tx-right">
+                      <span className={`tx-amount ${tx.type}`}>
+                        {tx.type === 'expense' ? '-' : tx.type === 'income' ? '+' : '⇄ '}
+                        ${tx.amount.toLocaleString()}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       {tab === 'settings' && (
