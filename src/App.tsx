@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
 import {
   type AuthSession,
@@ -100,13 +100,15 @@ function App() {
   })
   const [note, setNote] = useState('')
 
-  // New account form state
+  // Account edit & new account form state
   const [accName, setAccName] = useState('')
   const [accParentId, setAccParentId] = useState('')
   const [accType, setAccType] = useState<AccountType>('bank')
   const [accPolarity, setAccPolarity] = useState<AccountPolarity>('asset')
   const [accInitialBalance, setAccInitialBalance] = useState('0')
   const [accNote, setAccNote] = useState('')
+  const [editingAccId, setEditingAccId] = useState<string | null>(null)
+  const [editingAccName, setEditingAccName] = useState('')
 
   // Category management state
   const [catManageType, setCatManageType] = useState<TransactionType>('expense')
@@ -169,6 +171,33 @@ function App() {
 
   const isAuthValid = Boolean(authSession)
   const isSheetConfigured = Boolean(config.spreadsheetId.trim())
+  const authPromiseRef = useRef<Promise<AuthSession | null> | null>(null)
+
+  const ensureGoogleAuthSession = async (): Promise<AuthSession | null> => {
+    if (authSession && authSession.expiresAt > Date.now() + 15_000) {
+      return authSession
+    }
+    if ((!hasGoogleAuthHistory() && !isSheetConfigured) || !config.clientId.trim()) {
+      return null
+    }
+    if (!isGisLoaded()) return null
+    if (authPromiseRef.current) return authPromiseRef.current
+
+    const p = requestGoogleAccessToken(config.clientId, { silent: true })
+      .then((session) => {
+        saveAuthSession(session)
+        setGoogleAuthHistory(true)
+        setAuthSession(session)
+        return session
+      })
+      .catch(() => null)
+      .finally(() => {
+        authPromiseRef.current = null
+      })
+
+    authPromiseRef.current = p
+    return p
+  }
 
   useEffect(() => {
     if (!authSession) return
@@ -200,7 +229,9 @@ function App() {
   }, [authSession, config.clientId])
 
   useEffect(() => {
-    if (authSession || !hasGoogleAuthHistory() || !config.clientId.trim()) return
+    if (authSession || (!hasGoogleAuthHistory() && !isSheetConfigured) || !config.clientId.trim()) {
+      return
+    }
 
     let cancelled = false
     let attempts = 0
@@ -218,10 +249,11 @@ function App() {
         .then((session) => {
           if (cancelled) return
           saveAuthSession(session)
+          setGoogleAuthHistory(true)
           setAuthSession(session)
         })
         .catch(() => {
-          // 若瀏覽器封鎖背景視窗或已登出 Google，靜默略過，等待使用者手動點擊登入
+          // 若瀏覽器封鎖背景視窗或已登出 Google，將於下次使用者操作時自動連線
         })
     }
 
@@ -230,7 +262,7 @@ function App() {
       cancelled = true
       window.clearTimeout(startTimer)
     }
-  }, [authSession, config.clientId])
+  }, [authSession, isSheetConfigured, config.clientId])
 
   const pendingTransactions = useMemo(
     () => transactions.filter((t) => !t.synced),
@@ -418,19 +450,21 @@ function App() {
     const pending = list.filter((t) => !t.synced)
     if (pending.length === 0) return
 
-    if (!authSession || !isAuthValid) {
-      setNotice({ kind: 'error', text: 'Google 授權已過期或尚未登入，請到「設定」重新授權後再同步' })
-      return
-    }
     if (!config.spreadsheetId.trim()) {
       setNotice({ kind: 'error', text: '尚未設定目標 Google Sheet，請先到「設定」完成連線' })
+      return
+    }
+
+    const activeSession = await ensureGoogleAuthSession()
+    if (!activeSession) {
+      setNotice({ kind: 'error', text: 'Google 授權已過期或尚未登入，請到「設定」重新授權後再同步' })
       return
     }
 
     setBusy(true)
     try {
       await appendTransactionsToSheet(
-        authSession.accessToken,
+        activeSession.accessToken,
         config.spreadsheetId.trim(),
         config.sheetName.trim() || 'Transactions',
         pending,
@@ -455,9 +489,16 @@ function App() {
   }
 
   const pullFromSheet = async (silent = false) => {
-    if (!authSession || !isAuthValid || !config.spreadsheetId.trim()) {
+    if (!config.spreadsheetId.trim()) {
       if (!silent) {
         setNotice({ kind: 'error', text: '請先登入 Google 並設定試算表' })
+      }
+      return
+    }
+    const activeSession = await ensureGoogleAuthSession()
+    if (!activeSession) {
+      if (!silent) {
+        setNotice({ kind: 'error', text: 'Google 授權已過期或尚未登入，請到「設定」重新授權' })
       }
       return
     }
@@ -466,17 +507,17 @@ function App() {
     try {
       const [remoteTx, remoteAccounts, remoteCategories] = await Promise.all([
         fetchTransactionsFromSheet(
-          authSession.accessToken,
+          activeSession.accessToken,
           config.spreadsheetId.trim(),
           config.sheetName.trim() || 'Transactions',
         ),
         fetchAccountsFromSheet(
-          authSession.accessToken,
+          activeSession.accessToken,
           config.spreadsheetId.trim(),
           config.accountsSheetName.trim() || 'Accounts',
         ),
         fetchCategoriesFromSheet(
-          authSession.accessToken,
+          activeSession.accessToken,
           config.spreadsheetId.trim(),
           config.categoriesSheetName.trim() || 'Categories',
         ),
@@ -508,8 +549,12 @@ function App() {
 
   const handleSelectTab = (nextTab: Tab) => {
     setTab(nextTab)
-    if (nextTab === 'list' && isAuthValid && isSheetConfigured) {
-      void pullFromSheet(true)
+    if (isSheetConfigured) {
+      if (nextTab === 'list') {
+        void pullFromSheet(true)
+      } else if (!isAuthValid) {
+        void ensureGoogleAuthSession()
+      }
     }
   }
 
@@ -558,7 +603,7 @@ function App() {
     setAmountInput('')
     setNote('')
 
-    if (isAuthValid && isSheetConfigured) {
+    if (isSheetConfigured) {
       await syncPendingToGoogle(nextList)
     } else {
       setNotice({
@@ -569,14 +614,19 @@ function App() {
   }
 
   const pushAccountsIfConnected = async (nextAccounts: Account[], successText: string) => {
-    if (!authSession || !isAuthValid || !config.spreadsheetId.trim()) {
+    if (!config.spreadsheetId.trim()) {
       setNotice({ kind: 'info', text: `${successText}（尚未連線 Google，已先存於本機）` })
+      return
+    }
+    const activeSession = await ensureGoogleAuthSession()
+    if (!activeSession) {
+      setNotice({ kind: 'info', text: `${successText}（Google 授權已過期，已先存於本機）` })
       return
     }
     setBusy(true)
     try {
       await syncAccountsToSheet(
-        authSession.accessToken,
+        activeSession.accessToken,
         config.spreadsheetId.trim(),
         config.accountsSheetName.trim() || 'Accounts',
         nextAccounts,
@@ -600,12 +650,13 @@ function App() {
       return
     }
     const parsedInitial = Number(accInitialBalance)
+    const parentAcc = accParentId ? parentAccounts.find((p) => p.id === accParentId) : undefined
     const newAcc: Account = {
       id: `ACC-${Date.now()}`,
       name: trimmedName,
-      parentId: accParentId,
-      polarity: accPolarity,
-      type: accType,
+      parentId: parentAcc ? parentAcc.id : '',
+      polarity: parentAcc ? parentAcc.polarity : accPolarity,
+      type: parentAcc ? parentAcc.type : accType,
       initialBalance: Number.isFinite(parsedInitial) ? parsedInitial : 0,
       currency: 'TWD',
       isArchived: false,
@@ -634,15 +685,49 @@ function App() {
     )
   }
 
+  const handleSaveRenameAccount = async (target: Account) => {
+    const trimmed = editingAccName.trim()
+    if (!trimmed) {
+      setNotice({ kind: 'error', text: '帳戶名稱不能為空' })
+      return
+    }
+    if (trimmed === target.name) {
+      setEditingAccId(null)
+      return
+    }
+    const duplicated = accounts.some(
+      (a) =>
+        a.id !== target.id &&
+        (a.parentId || '') === (target.parentId || '') &&
+        a.name === trimmed,
+    )
+    if (duplicated) {
+      setNotice({ kind: 'error', text: '已有相同名稱的帳戶' })
+      return
+    }
+
+    const nextAccounts = accounts.map((a) =>
+      a.id === target.id ? { ...a, name: trimmed } : a,
+    )
+    updateAccounts(nextAccounts)
+    setEditingAccId(null)
+    await pushAccountsIfConnected(nextAccounts, `已將帳戶「${target.name}」更名為「${trimmed}」`)
+  }
+
   const pushCategoriesIfConnected = async (nextCategories: CategoryItem[], successText: string) => {
-    if (!authSession || !isAuthValid || !config.spreadsheetId.trim()) {
+    if (!config.spreadsheetId.trim()) {
       setNotice({ kind: 'info', text: `${successText}（尚未連線 Google，已先存於本機）` })
+      return
+    }
+    const activeSession = await ensureGoogleAuthSession()
+    if (!activeSession) {
+      setNotice({ kind: 'info', text: `${successText}（Google 授權已過期，已先存於本機）` })
       return
     }
     setBusy(true)
     try {
       await syncCategoriesToSheet(
-        authSession.accessToken,
+        activeSession.accessToken,
         config.spreadsheetId.trim(),
         config.categoriesSheetName.trim() || 'Categories',
         nextCategories,
@@ -733,7 +818,8 @@ function App() {
     }
     setEditingCatId(null)
 
-    if (!authSession || !isAuthValid || !config.spreadsheetId.trim()) {
+    const activeSession = config.spreadsheetId.trim() ? await ensureGoogleAuthSession() : null
+    if (!activeSession || !config.spreadsheetId.trim()) {
       setNotice({
         kind: 'info',
         text: `已將「${target.name}」更名為「${trimmed}」（本機更新 ${localUpdatedCount} 筆紀錄，尚未連線 Google）`,
@@ -744,13 +830,13 @@ function App() {
     setBusy(true)
     try {
       await syncCategoriesToSheet(
-        authSession.accessToken,
+        activeSession.accessToken,
         config.spreadsheetId.trim(),
         config.categoriesSheetName.trim() || 'Categories',
         nextCategories,
       )
       const remoteUpdatedCount = await renameCategoryInTransactionsSheet(
-        authSession.accessToken,
+        activeSession.accessToken,
         config.spreadsheetId.trim(),
         config.sheetName.trim() || 'Transactions',
         target.txType,
@@ -1091,74 +1177,164 @@ function App() {
                   )
                   const physicalTotal = ownBalance + childrenTotal
 
+                  const isParentEditing = editingAccId === parent.id
                   return (
                     <div key={parent.id} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                       <div className="tx-item">
-                        <div className="tx-left">
-                          <div className="tx-title">
-                            <span>{parent.name}</span>
-                            <span
-                              className={`badge ${parent.polarity === 'liability' ? 'pending' : 'synced'}`}
-                            >
-                              {ACCOUNT_POLARITY_LABELS[parent.polarity]}
+                        <div className="tx-left" style={{ flex: 1 }}>
+                          {isParentEditing ? (
+                            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                              <input
+                                className="input"
+                                type="text"
+                                maxLength={32}
+                                value={editingAccName}
+                                onChange={(e) => setEditingAccName(e.target.value)}
+                              />
+                              <button
+                                type="button"
+                                className="btn btn-primary btn-sm"
+                                disabled={busy}
+                                onClick={() => handleSaveRenameAccount(parent)}
+                              >
+                                儲存
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-outline btn-sm"
+                                onClick={() => setEditingAccId(null)}
+                              >
+                                取消
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              <div className="tx-title">
+                                <span>{parent.name}</span>
+                                <span
+                                  className={`badge ${parent.polarity === 'liability' ? 'pending' : 'synced'}`}
+                                >
+                                  {ACCOUNT_POLARITY_LABELS[parent.polarity]}
+                                </span>
+                                <span className="badge synced">{ACCOUNT_TYPE_LABELS[parent.type]}</span>
+                                {parent.isArchived && <span className="badge pending">已封存</span>}
+                              </div>
+                              <div className="tx-meta">
+                                {children.length > 0
+                                  ? `未分配 $${ownBalance.toLocaleString()} · 含 ${children.length} 個子帳戶`
+                                  : `期初 $${parent.initialBalance.toLocaleString()} · ${parent.currency}`}
+                                {parent.note ? ` · ${parent.note}` : ''}
+                              </div>
+                            </>
+                          )}
+                        </div>
+                        {!isParentEditing && (
+                          <div className="tx-right">
+                            <span className={`tx-amount ${physicalTotal < 0 ? 'expense' : 'income'}`}>
+                              ${physicalTotal.toLocaleString()}
                             </span>
-                            <span className="badge synced">{ACCOUNT_TYPE_LABELS[parent.type]}</span>
-                            {parent.isArchived && <span className="badge pending">已封存</span>}
+                            <div style={{ display: 'flex', gap: '6px' }}>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                disabled={busy}
+                                onClick={() => {
+                                  setEditingAccId(parent.id)
+                                  setEditingAccName(parent.name)
+                                }}
+                              >
+                                改名
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-outline btn-sm"
+                                disabled={busy}
+                                onClick={() => handleToggleArchiveAccount(parent)}
+                              >
+                                {parent.isArchived ? '啟用' : '封存'}
+                              </button>
+                            </div>
                           </div>
-                          <div className="tx-meta">
-                            {children.length > 0
-                              ? `未分配 $${ownBalance.toLocaleString()} · 含 ${children.length} 個子帳戶`
-                              : `期初 $${parent.initialBalance.toLocaleString()} · ${parent.currency}`}
-                            {parent.note ? ` · ${parent.note}` : ''}
-                          </div>
-                        </div>
-                        <div className="tx-right">
-                          <span className={`tx-amount ${physicalTotal < 0 ? 'expense' : 'income'}`}>
-                            ${physicalTotal.toLocaleString()}
-                          </span>
-                          <button
-                            type="button"
-                            className="btn btn-outline btn-sm"
-                            disabled={busy}
-                            onClick={() => handleToggleArchiveAccount(parent)}
-                          >
-                            {parent.isArchived ? '啟用' : '封存'}
-                          </button>
-                        </div>
+                        )}
                       </div>
 
                       {children.map((child) => {
                         const childBal = accountBalances.get(child.id) ?? child.initialBalance
+                        const isChildEditing = editingAccId === child.id
                         return (
                           <div
                             key={child.id}
                             className="tx-item"
                             style={{ marginLeft: '18px', borderLeft: '3px solid #94a3b8' }}
                           >
-                            <div className="tx-left">
-                              <div className="tx-title">
-                                <span>↳ {child.name}</span>
-                                <span className="badge synced">子帳戶</span>
-                                {child.isArchived && <span className="badge pending">已封存</span>}
-                              </div>
-                              <div className="tx-meta">
-                                期初 ${child.initialBalance.toLocaleString()} · {child.currency}
-                                {child.note ? ` · ${child.note}` : ''}
-                              </div>
+                            <div className="tx-left" style={{ flex: 1 }}>
+                              {isChildEditing ? (
+                                <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                                  <input
+                                    className="input"
+                                    type="text"
+                                    maxLength={32}
+                                    value={editingAccName}
+                                    onChange={(e) => setEditingAccName(e.target.value)}
+                                  />
+                                  <button
+                                    type="button"
+                                    className="btn btn-primary btn-sm"
+                                    disabled={busy}
+                                    onClick={() => handleSaveRenameAccount(child)}
+                                  >
+                                    儲存
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-outline btn-sm"
+                                    onClick={() => setEditingAccId(null)}
+                                  >
+                                    取消
+                                  </button>
+                                </div>
+                              ) : (
+                                <>
+                                  <div className="tx-title">
+                                    <span>↳ {child.name}</span>
+                                    <span className="badge synced">子帳戶</span>
+                                    {child.isArchived && <span className="badge pending">已封存</span>}
+                                  </div>
+                                  <div className="tx-meta">
+                                    期初 ${child.initialBalance.toLocaleString()} · {child.currency}
+                                    {child.note ? ` · ${child.note}` : ''}
+                                  </div>
+                                </>
+                              )}
                             </div>
-                            <div className="tx-right">
-                              <span className={`tx-amount ${childBal < 0 ? 'expense' : 'income'}`}>
-                                ${childBal.toLocaleString()}
-                              </span>
-                              <button
-                                type="button"
-                                className="btn btn-outline btn-sm"
-                                disabled={busy}
-                                onClick={() => handleToggleArchiveAccount(child)}
-                              >
-                                {child.isArchived ? '啟用' : '封存'}
-                              </button>
-                            </div>
+                            {!isChildEditing && (
+                              <div className="tx-right">
+                                <span className={`tx-amount ${childBal < 0 ? 'expense' : 'income'}`}>
+                                  ${childBal.toLocaleString()}
+                                </span>
+                                <div style={{ display: 'flex', gap: '6px' }}>
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    disabled={busy}
+                                    onClick={() => {
+                                      setEditingAccId(child.id)
+                                      setEditingAccName(child.name)
+                                    }}
+                                  >
+                                    改名
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-outline btn-sm"
+                                    disabled={busy}
+                                    onClick={() => handleToggleArchiveAccount(child)}
+                                  >
+                                    {child.isArchived ? '啟用' : '封存'}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
                           </div>
                         )
                       })}
@@ -1213,6 +1389,7 @@ function App() {
                   id="acc-type"
                   className="select"
                   value={accType}
+                  disabled={Boolean(accParentId)}
                   onChange={(e) => {
                     const nextType = e.target.value as AccountType
                     setAccType(nextType)
@@ -1234,11 +1411,15 @@ function App() {
                 id="acc-polarity"
                 className="select"
                 value={accPolarity}
+                disabled={Boolean(accParentId)}
                 onChange={(e) => setAccPolarity(e.target.value as AccountPolarity)}
               >
                 <option value="asset">正項帳戶（資產：現金、銀行、電子錢包）</option>
                 <option value="liability">負項帳戶（負債：信用卡、貸款）</option>
               </select>
+              {accParentId && (
+                <p className="helper">子帳戶會自動繼承上層主帳戶的類型與正負性質，無法變更。</p>
+              )}
             </div>
 
             <div className="row-2">
