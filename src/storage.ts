@@ -89,6 +89,7 @@ export function loadCategories(): CategoryItem[] {
     return (parsed as Partial<CategoryItem>[]).map((cat, idx) => ({
       id: cat.id || `CAT-${Date.now()}-${idx}`,
       name: cat.name || '未命名分類',
+      parentId: cat.parentId || '',
       txType:
         cat.txType === 'income'
           ? 'income'

@@ -112,6 +112,7 @@ function App() {
 
   // Category management state
   const [catManageType, setCatManageType] = useState<TransactionType>('expense')
+  const [newCatParentId, setNewCatParentId] = useState('')
   const [newCatName, setNewCatName] = useState('')
   const [editingCatId, setEditingCatId] = useState<string | null>(null)
   const [editingCatName, setEditingCatName] = useState('')
@@ -123,12 +124,32 @@ function App() {
         .sort((a, b) => a.sortOrder - b.sortOrder),
     [categoriesList, txType],
   )
+  const orderedActiveCategories = useMemo(() => {
+    const roots = activeCategories.filter((c) => !c.parentId)
+    const result: CategoryItem[] = []
+    for (const root of roots) {
+      result.push(root)
+      for (const child of activeCategories) {
+        if (child.parentId === root.id) result.push(child)
+      }
+    }
+    for (const cat of activeCategories) {
+      if (cat.parentId && !roots.some((r) => r.id === cat.parentId)) {
+        result.push(cat)
+      }
+    }
+    return result
+  }, [activeCategories])
   const managedCategories = useMemo(
     () =>
       categoriesList
         .filter((c) => c.txType === catManageType)
         .sort((a, b) => a.sortOrder - b.sortOrder),
     [categoriesList, catManageType],
+  )
+  const parentCategoriesForManage = useMemo(
+    () => managedCategories.filter((c) => !c.parentId && !c.isArchived),
+    [managedCategories],
   )
   const categoryUsageCounts = useMemo(() => {
     const counts = new Map<string, number>()
@@ -762,16 +783,22 @@ function App() {
       .filter((c) => c.txType === catManageType)
       .reduce((max, c) => Math.max(max, c.sortOrder), 0)
 
+    const parentCat = newCatParentId
+      ? parentCategoriesForManage.find((p) => p.id === newCatParentId)
+      : undefined
+
     const newCat: CategoryItem = {
       id: `CAT-${Date.now()}`,
       name: trimmed,
-      txType: catManageType,
+      parentId: parentCat ? parentCat.id : '',
+      txType: parentCat ? parentCat.txType : catManageType,
       isArchived: false,
       sortOrder: maxOrder + 1,
     }
     const nextCategories = [...categoriesList, newCat]
     updateCategories(nextCategories)
     setNewCatName('')
+    setNewCatParentId('')
     if (txType === catManageType && !category) {
       setCategory(trimmed)
     }
@@ -960,18 +987,18 @@ function App() {
 
           <div className="field">
             <label>分類</label>
-            {activeCategories.length === 0 ? (
+            {orderedActiveCategories.length === 0 ? (
               <p className="helper">此類型目前無可用分類，請先到「分類」頁新增或啟用。</p>
             ) : (
               <div className="chips">
-                {activeCategories.map((cat) => (
+                {orderedActiveCategories.map((cat) => (
                   <button
                     key={cat.id}
                     type="button"
                     className={`chip ${category === cat.name ? 'selected' : ''}`}
                     onClick={() => setCategory(cat.name)}
                   >
-                    {cat.name}
+                    {cat.parentId ? `↳ ${cat.name}` : cat.name}
                   </button>
                 ))}
               </div>
@@ -1457,13 +1484,14 @@ function App() {
       {tab === 'categories' && (
         <>
           <form className="card" onSubmit={handleAddCategory}>
-            <h2 className="card-title">新增分類</h2>
+            <h2 className="card-title">新增分類 / 子分類</h2>
             <div className="segmented">
               <button
                 type="button"
                 className={catManageType === 'expense' ? 'active expense' : ''}
                 onClick={() => {
                   setCatManageType('expense')
+                  setNewCatParentId('')
                   setEditingCatId(null)
                 }}
               >
@@ -1474,6 +1502,7 @@ function App() {
                 className={catManageType === 'income' ? 'active income' : ''}
                 onClick={() => {
                   setCatManageType('income')
+                  setNewCatParentId('')
                   setEditingCatId(null)
                 }}
               >
@@ -1484,18 +1513,35 @@ function App() {
                 className={catManageType === 'transfer' ? 'active transfer' : ''}
                 onClick={() => {
                   setCatManageType('transfer')
+                  setNewCatParentId('')
                   setEditingCatId(null)
                 }}
               >
                 轉帳
               </button>
             </div>
+            <div className="field">
+              <label htmlFor="cat-parent">上層主分類（選填，建立子分類用）</label>
+              <select
+                id="cat-parent"
+                className="select"
+                value={newCatParentId}
+                onChange={(e) => setNewCatParentId(e.target.value)}
+              >
+                <option value="">無（建立為主分類）</option>
+                {parentCategoriesForManage.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
             <div style={{ display: 'flex', gap: '8px' }}>
               <input
                 className="input"
                 type="text"
                 maxLength={24}
-                placeholder={`輸入新的${TX_TYPE_LABELS[catManageType]}分類名稱`}
+                placeholder={`輸入新的${TX_TYPE_LABELS[catManageType]}${newCatParentId ? '子分類' : '分類'}名稱`}
                 value={newCatName}
                 onChange={(e) => setNewCatName(e.target.value)}
                 required
@@ -1514,73 +1560,157 @@ function App() {
               改名會同步更新既有交易紀錄；封存（Soft Delete）後不再顯示於記帳選單，但歷史紀錄仍完整保留。
             </p>
             <div className="tx-list">
-              {managedCategories.map((cat) => {
-                const usedCount = categoryUsageCounts.get(`${cat.txType}::${cat.name}`) ?? 0
-                const isEditing = editingCatId === cat.id
-                return (
-                  <div key={cat.id} className="tx-item">
-                    <div className="tx-left" style={{ flex: 1 }}>
-                      {isEditing ? (
-                        <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-                          <input
-                            className="input"
-                            type="text"
-                            maxLength={24}
-                            value={editingCatName}
-                            onChange={(e) => setEditingCatName(e.target.value)}
-                          />
-                          <button
-                            type="button"
-                            className="btn btn-primary btn-sm"
-                            disabled={busy}
-                            onClick={() => handleSaveRenameCategory(cat)}
-                          >
-                            儲存
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-outline btn-sm"
-                            onClick={() => setEditingCatId(null)}
-                          >
-                            取消
-                          </button>
+              {managedCategories
+                .filter((cat) => !cat.parentId)
+                .map((parent) => {
+                  const children = managedCategories.filter((c) => c.parentId === parent.id)
+                  const usedCount = categoryUsageCounts.get(`${parent.txType}::${parent.name}`) ?? 0
+                  const isParentEditing = editingCatId === parent.id
+
+                  return (
+                    <div key={parent.id} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      <div className="tx-item">
+                        <div className="tx-left" style={{ flex: 1 }}>
+                          {isParentEditing ? (
+                            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                              <input
+                                className="input"
+                                type="text"
+                                maxLength={24}
+                                value={editingCatName}
+                                onChange={(e) => setEditingCatName(e.target.value)}
+                              />
+                              <button
+                                type="button"
+                                className="btn btn-primary btn-sm"
+                                disabled={busy}
+                                onClick={() => handleSaveRenameCategory(parent)}
+                              >
+                                儲存
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-outline btn-sm"
+                                onClick={() => setEditingCatId(null)}
+                              >
+                                取消
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              <div className="tx-title">
+                                <span>{parent.name}</span>
+                                {parent.isArchived && <span className="badge pending">已封存</span>}
+                              </div>
+                              <div className="tx-meta">
+                                {children.length > 0
+                                  ? `含 ${children.length} 個子分類 · 已使用 ${usedCount} 筆紀錄`
+                                  : `已使用 ${usedCount} 筆紀錄`}
+                              </div>
+                            </>
+                          )}
                         </div>
-                      ) : (
-                        <>
-                          <div className="tx-title">
-                            <span>{cat.name}</span>
-                            {cat.isArchived && <span className="badge pending">已封存</span>}
+                        {!isParentEditing && (
+                          <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              disabled={busy}
+                              onClick={() => {
+                                setEditingCatId(parent.id)
+                                setEditingCatName(parent.name)
+                              }}
+                            >
+                              改名
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-sm"
+                              disabled={busy}
+                              onClick={() => handleToggleArchiveCategory(parent)}
+                            >
+                              {parent.isArchived ? '啟用' : '封存'}
+                            </button>
                           </div>
-                          <div className="tx-meta">已使用 {usedCount} 筆紀錄</div>
-                        </>
-                      )}
-                    </div>
-                    {!isEditing && (
-                      <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          disabled={busy}
-                          onClick={() => {
-                            setEditingCatId(cat.id)
-                            setEditingCatName(cat.name)
-                          }}
-                        >
-                          改名
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-outline btn-sm"
-                          disabled={busy}
-                          onClick={() => handleToggleArchiveCategory(cat)}
-                        >
-                          {cat.isArchived ? '啟用' : '封存'}
-                        </button>
+                        )}
                       </div>
-                    )}
-                  </div>
-                )
-              })}
+
+                      {children.map((child) => {
+                        const childUsedCount =
+                          categoryUsageCounts.get(`${child.txType}::${child.name}`) ?? 0
+                        const isChildEditing = editingCatId === child.id
+                        return (
+                          <div
+                            key={child.id}
+                            className="tx-item"
+                            style={{ marginLeft: '18px', borderLeft: '3px solid #94a3b8' }}
+                          >
+                            <div className="tx-left" style={{ flex: 1 }}>
+                              {isChildEditing ? (
+                                <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                                  <input
+                                    className="input"
+                                    type="text"
+                                    maxLength={24}
+                                    value={editingCatName}
+                                    onChange={(e) => setEditingCatName(e.target.value)}
+                                  />
+                                  <button
+                                    type="button"
+                                    className="btn btn-primary btn-sm"
+                                    disabled={busy}
+                                    onClick={() => handleSaveRenameCategory(child)}
+                                  >
+                                    儲存
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-outline btn-sm"
+                                    onClick={() => setEditingCatId(null)}
+                                  >
+                                    取消
+                                  </button>
+                                </div>
+                              ) : (
+                                <>
+                                  <div className="tx-title">
+                                    <span>↳ {child.name}</span>
+                                    <span className="badge synced">子分類</span>
+                                    {child.isArchived && <span className="badge pending">已封存</span>}
+                                  </div>
+                                  <div className="tx-meta">已使用 {childUsedCount} 筆紀錄</div>
+                                </>
+                              )}
+                            </div>
+                            {!isChildEditing && (
+                              <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    setEditingCatId(child.id)
+                                    setEditingCatName(child.name)
+                                  }}
+                                >
+                                  改名
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-outline btn-sm"
+                                  disabled={busy}
+                                  onClick={() => handleToggleArchiveCategory(child)}
+                                >
+                                  {child.isArchived ? '啟用' : '封存'}
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )
+                })}
             </div>
           </section>
         </>

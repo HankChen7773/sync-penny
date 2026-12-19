@@ -40,6 +40,7 @@ export const ACCOUNT_HEADERS = [
 export const CATEGORY_HEADERS = [
   'ID',
   '分類名稱',
+  '上層分類',
   '交易類型',
   '封存',
   '排序',
@@ -453,7 +454,7 @@ export async function syncCategoriesToSheet(
 ): Promise<void> {
   await ensureSheetTabExists(accessToken, spreadsheetId, categoriesSheetName)
 
-  const clearRange = `${categoriesSheetName}!A:E`
+  const clearRange = `${categoriesSheetName}!A:F`
   await parseGoogleResponse(
     await fetch(
       `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(clearRange)}:clear`,
@@ -471,13 +472,14 @@ export async function syncCategoriesToSheet(
     ...categories.map((cat) => [
       cat.id,
       cat.name,
+      cat.parentId || '',
       cat.txType === 'income' ? '收入' : cat.txType === 'transfer' ? '轉帳' : '支出',
       cat.isArchived ? 'TRUE' : 'FALSE',
       cat.sortOrder,
     ]),
   ]
 
-  const range = `${categoriesSheetName}!A1:E${rows.length}`
+  const range = `${categoriesSheetName}!A1:F${rows.length}`
   await parseGoogleResponse(
     await fetch(
       `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
@@ -503,7 +505,7 @@ export async function fetchCategoriesFromSheet(
   categoriesSheetName: string,
 ): Promise<CategoryItem[]> {
   await ensureSheetTabExists(accessToken, spreadsheetId, categoriesSheetName)
-  const range = `${categoriesSheetName}!A2:E`
+  const range = `${categoriesSheetName}!A2:F`
   const res = await fetch(
     `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
     {
@@ -517,10 +519,19 @@ export async function fetchCategoriesFromSheet(
   const rows = data.values ?? []
   if (rows.length === 0) return []
 
+  const isTxTypeMarker = (val?: string) =>
+    val === '支出' ||
+    val === '收入' ||
+    val === '轉帳' ||
+    val === 'expense' ||
+    val === 'income' ||
+    val === 'transfer'
+
   return rows
     .filter((row) => row.length >= 2 && row[0]?.trim() && row[1]?.trim())
     .map((row, idx): CategoryItem => {
-      const rawType = row[2] ?? ''
+      const hasParentCol = isTxTypeMarker(row[3])
+      const rawType = (hasParentCol ? row[3] : row[2]) ?? ''
       const txType: TransactionType =
         rawType === '收入' || rawType === 'income'
           ? 'income'
@@ -530,9 +541,10 @@ export async function fetchCategoriesFromSheet(
       return {
         id: row[0].trim(),
         name: row[1].trim(),
+        parentId: hasParentCol ? row[2]?.trim() || '' : '',
         txType,
-        isArchived: String(row[3]).toUpperCase() === 'TRUE',
-        sortOrder: Number(row[4]) || idx + 1,
+        isArchived: String(hasParentCol ? row[4] : row[3]).toUpperCase() === 'TRUE',
+        sortOrder: Number(hasParentCol ? row[5] : row[4]) || idx + 1,
       }
     })
 }

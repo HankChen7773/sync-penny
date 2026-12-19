@@ -32,6 +32,7 @@ export interface Transaction {
 export interface CategoryItem {
   id: string
   name: string
+  parentId?: string
   txType: TransactionType
   isArchived: boolean
   sortOrder: number
