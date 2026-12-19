@@ -107,6 +107,7 @@ function App() {
     const loaded = loadAccounts().filter((a) => !a.isArchived)
     return loaded[1]?.id || loaded[0]?.id || DEFAULT_ACCOUNTS[1].id
   })
+  const [feeInput, setFeeInput] = useState('')
   const [note, setNote] = useState('')
 
   // Account edit & new account form state
@@ -307,8 +308,6 @@ function App() {
   const [pickerSearch, setPickerSearch] = useState('')
   const [detailAccountId, setDetailAccountId] = useState<string>('')
   const [detailCategoryId, setDetailCategoryId] = useState<string>('')
-  const [accountMenuId, setAccountMenuId] = useState<string>('')
-  const [categoryMenuId, setCategoryMenuId] = useState<string>('')
   const [showAddAccountModal, setShowAddAccountModal] = useState(false)
   const [showAddCategoryModal, setShowAddCategoryModal] = useState(false)
 
@@ -717,6 +716,7 @@ function App() {
     }
 
     const sourceAccountId = accountId || activeAccounts[0]?.id || DEFAULT_ACCOUNTS[0].id
+    let parsedFee = 0
     if (txType === 'transfer') {
       if (!toAccountId) {
         setNotice({ kind: 'error', text: '請選擇轉入帳戶' })
@@ -725,6 +725,13 @@ function App() {
       if (sourceAccountId === toAccountId) {
         setNotice({ kind: 'error', text: '轉出帳戶與轉入帳戶不能相同' })
         return
+      }
+      if (feeInput.trim()) {
+        parsedFee = Number(feeInput)
+        if (!Number.isFinite(parsedFee) || parsedFee < 0) {
+          setNotice({ kind: 'error', text: '手續費必須為大於或等於 0 的數字' })
+          return
+        }
       }
     }
 
@@ -737,6 +744,7 @@ function App() {
       return
     }
 
+    const nowIso = new Date().toISOString()
     const newTx: Transaction = {
       id: generateTransactionId(date, selectedCategory),
       date,
@@ -746,13 +754,34 @@ function App() {
       accountId: sourceAccountId,
       toAccountId: txType === 'transfer' ? toAccountId : '',
       note: note.trim(),
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
       synced: false,
     }
 
-    const nextList = [newTx, ...transactions]
+    const createdItems: Transaction[] = [newTx]
+    if (txType === 'transfer' && parsedFee > 0) {
+      const toAccName = accountNameMap.get(toAccountId) || toAccountId
+      const feeNote = note.trim()
+        ? `轉帳至 ${toAccName} 手續費 · ${note.trim()}`
+        : `轉帳至 ${toAccName} 手續費`
+      createdItems.push({
+        id: `${generateTransactionId(date, '手續費')}-FEE`,
+        date,
+        type: 'expense',
+        category: '手續費',
+        amount: parsedFee,
+        accountId: sourceAccountId,
+        toAccountId: '',
+        note: feeNote,
+        createdAt: nowIso,
+        synced: false,
+      })
+    }
+
+    const nextList = [...createdItems, ...transactions]
     updateTransactions(nextList)
     setAmountInput('')
+    setFeeInput('')
     setNote('')
 
     if (isSheetConfigured) {
@@ -1196,16 +1225,32 @@ function App() {
           </div>
 
           {txType === 'transfer' && (
-            <div className="field">
-              <label htmlFor="date">日期</label>
-              <input
-                id="date"
-                className="input"
-                type="date"
-                value={date}
-                onChange={(e) => setDate(e.target.value)}
-                required
-              />
+            <div className="row-2">
+              <div className="field">
+                <label htmlFor="date">日期</label>
+                <input
+                  id="date"
+                  className="input"
+                  type="date"
+                  value={date}
+                  onChange={(e) => setDate(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="transfer-fee">手續費（選填）</label>
+                <input
+                  id="transfer-fee"
+                  className="input"
+                  type="number"
+                  inputMode="decimal"
+                  min="0"
+                  step="any"
+                  placeholder="0"
+                  value={feeInput}
+                  onChange={(e) => setFeeInput(e.target.value)}
+                />
+              </div>
             </div>
           )}
 
@@ -1284,10 +1329,14 @@ function App() {
             </div>
             <button
               type="button"
-              className={`chip ${listFilterDate === '' ? 'selected' : ''}`}
+              className={`icon-btn ${listFilterDate === '' ? 'active' : ''}`}
+              title="顯示全部明細"
+              aria-label="顯示全部明細"
               onClick={() => setListFilterDate('')}
             >
-              全部明細
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />
+              </svg>
             </button>
           </div>
 
@@ -1325,28 +1374,31 @@ function App() {
                       <span>支出 -${group.dailyExpense.toLocaleString()}</span>
                     )}
                   </div>
-                  {group.items.map((tx) => (
-                    <div key={tx.id} className="tx-item">
-                      <div className="tx-left">
-                        <div className="tx-title">
-                          <span>{tx.category}</span>
-                          {!tx.synced && <span className="badge pending">待同步</span>}
+                  {group.items.map((tx) => {
+                    const accountLabel =
+                      tx.type === 'transfer'
+                        ? `${accountNameMap.get(tx.accountId) || tx.accountId} → ${accountNameMap.get(tx.toAccountId || '') || tx.toAccountId || ''}`
+                        : accountNameMap.get(tx.accountId) || tx.accountId
+
+                    return (
+                      <div key={tx.id} className="tx-item">
+                        <div className="tx-left">
+                          <div className="tx-title">
+                            <span>{tx.category}</span>
+                            <span className="tx-account-tag">({accountLabel})</span>
+                            {!tx.synced && <span className="badge pending">待同步</span>}
+                          </div>
+                          {tx.note && <div className="tx-meta">{tx.note}</div>}
                         </div>
-                        <div className="tx-meta">
-                          {tx.type === 'transfer'
-                            ? `${accountNameMap.get(tx.accountId) || tx.accountId} → ${accountNameMap.get(tx.toAccountId || '') || tx.toAccountId || ''}`
-                            : accountNameMap.get(tx.accountId) || tx.accountId}
-                          {tx.note ? ` · ${tx.note}` : ''}
+                        <div className="tx-right">
+                          <span className={`tx-amount ${tx.type}`}>
+                            {tx.type === 'expense' ? '-' : tx.type === 'income' ? '+' : '⇄ '}
+                            ${tx.amount.toLocaleString()}
+                          </span>
                         </div>
                       </div>
-                      <div className="tx-right">
-                        <span className={`tx-amount ${tx.type}`}>
-                          {tx.type === 'expense' ? '-' : tx.type === 'income' ? '+' : '⇄ '}
-                          ${tx.amount.toLocaleString()}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
+                    )
+                  })}
                 </div>
               ))}
             </div>
@@ -1403,160 +1455,69 @@ function App() {
                   )
                   const physicalTotal = ownBalance + childrenTotal
 
-                  const isParentEditing = editingAccId === parent.id
                   return (
-                    <div key={parent.id} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    <div key={parent.id} className="account-group">
                       <div
-                        className={`tx-item ${!isParentEditing ? 'tx-item-clickable' : ''}`}
+                        className="account-group-main"
                         onClick={() => {
-                          if (!isParentEditing) setDetailAccountId(parent.id)
+                          setEditingAccId(null)
+                          setDetailAccountId(parent.id)
                         }}
                       >
                         <div className="tx-left" style={{ flex: 1 }}>
-                          {isParentEditing ? (
-                            <div
-                              style={{ display: 'flex', gap: '6px', alignItems: 'center' }}
-                              onClick={(e) => e.stopPropagation()}
+                          <div className="tx-title">
+                            <span>{parent.name}</span>
+                            <span
+                              className={`badge ${parent.polarity === 'liability' ? 'pending' : 'synced'}`}
                             >
-                              <input
-                                className="input"
-                                type="text"
-                                maxLength={32}
-                                value={editingAccName}
-                                onChange={(e) => setEditingAccName(e.target.value)}
-                              />
-                              <button
-                                type="button"
-                                className="btn btn-primary btn-sm"
-                                disabled={busy}
-                                onClick={() => handleSaveRenameAccount(parent)}
-                              >
-                                儲存
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-outline btn-sm"
-                                onClick={() => setEditingAccId(null)}
-                              >
-                                取消
-                              </button>
-                            </div>
-                          ) : (
-                            <>
-                              <div className="tx-title">
-                                <span>{parent.name}</span>
-                                <span
-                                  className={`badge ${parent.polarity === 'liability' ? 'pending' : 'synced'}`}
-                                >
-                                  {ACCOUNT_POLARITY_LABELS[parent.polarity]}
-                                </span>
-                                <span className="badge synced">{ACCOUNT_TYPE_LABELS[parent.type]}</span>
-                                {parent.isArchived && <span className="badge pending">已封存</span>}
-                              </div>
-                              <div className="tx-meta">
-                                {children.length > 0
-                                  ? `未分配 $${ownBalance.toLocaleString()} · 含 ${children.length} 個子帳戶`
-                                  : `期初 $${parent.initialBalance.toLocaleString()} · ${parent.currency}`}
-                                {parent.note ? ` · ${parent.note}` : ''}
-                              </div>
-                            </>
-                          )}
-                        </div>
-                        {!isParentEditing && (
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
-                            <span className={`tx-amount ${physicalTotal < 0 ? 'expense' : 'income'}`}>
-                              ${physicalTotal.toLocaleString()}
+                              {ACCOUNT_POLARITY_LABELS[parent.polarity]}
                             </span>
-                            <button
-                              type="button"
-                              className="icon-more-btn"
-                              aria-label="帳戶操作"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                setAccountMenuId(parent.id)
-                              }}
-                            >
-                              ⋯
-                            </button>
+                            <span className="badge synced">{ACCOUNT_TYPE_LABELS[parent.type]}</span>
+                            {parent.isArchived && <span className="badge pending">已封存</span>}
                           </div>
-                        )}
+                          <div className="tx-meta">
+                            {children.length > 0
+                              ? `未分配 $${ownBalance.toLocaleString()} · ${children.length} 個子帳戶`
+                              : `期初 $${parent.initialBalance.toLocaleString()} · ${parent.currency}`}
+                            {parent.note ? ` · ${parent.note}` : ''}
+                          </div>
+                        </div>
+                        <span className={`tx-amount ${physicalTotal < 0 ? 'expense' : 'income'}`}>
+                          ${physicalTotal.toLocaleString()}
+                        </span>
                       </div>
 
-                      {children.map((child) => {
-                        const childBal = accountBalances.get(child.id) ?? child.initialBalance
-                        const isChildEditing = editingAccId === child.id
-                        return (
-                          <div
-                            key={child.id}
-                            className={`tx-item sub-item ${!isChildEditing ? 'tx-item-clickable' : ''}`}
-                            onClick={() => {
-                              if (!isChildEditing) setDetailAccountId(child.id)
-                            }}
-                          >
-                            <div className="tx-left" style={{ flex: 1 }}>
-                              {isChildEditing ? (
-                                <div
-                                  style={{ display: 'flex', gap: '6px', alignItems: 'center' }}
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  <input
-                                    className="input"
-                                    type="text"
-                                    maxLength={32}
-                                    value={editingAccName}
-                                    onChange={(e) => setEditingAccName(e.target.value)}
-                                  />
-                                  <button
-                                    type="button"
-                                    className="btn btn-primary btn-sm"
-                                    disabled={busy}
-                                    onClick={() => handleSaveRenameAccount(child)}
-                                  >
-                                    儲存
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="btn btn-outline btn-sm"
-                                    onClick={() => setEditingAccId(null)}
-                                  >
-                                    取消
-                                  </button>
-                                </div>
-                              ) : (
-                                <>
+                      {children.length > 0 && (
+                        <div className="account-group-children">
+                          {children.map((child) => {
+                            const childBal = accountBalances.get(child.id) ?? child.initialBalance
+                            return (
+                              <div
+                                key={child.id}
+                                className="account-sub-row"
+                                onClick={() => {
+                                  setEditingAccId(null)
+                                  setDetailAccountId(child.id)
+                                }}
+                              >
+                                <div className="tx-left" style={{ flex: 1 }}>
                                   <div className="tx-title">
-                                    <span>↳ {child.name}</span>
-                                    <span className="badge synced">子帳戶</span>
+                                    <span>{child.name}</span>
                                     {child.isArchived && <span className="badge pending">已封存</span>}
                                   </div>
                                   <div className="tx-meta">
-                                    期初 ${child.initialBalance.toLocaleString()} · {child.currency}
+                                    期初 ${child.initialBalance.toLocaleString()}
                                     {child.note ? ` · ${child.note}` : ''}
                                   </div>
-                                </>
-                              )}
-                            </div>
-                            {!isChildEditing && (
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                                </div>
                                 <span className={`tx-amount ${childBal < 0 ? 'expense' : 'income'}`}>
                                   ${childBal.toLocaleString()}
                                 </span>
-                                <button
-                                  type="button"
-                                  className="icon-more-btn"
-                                  aria-label="子帳戶操作"
-                                  onClick={(e) => {
-                                    e.stopPropagation()
-                                    setAccountMenuId(child.id)
-                                  }}
-                                >
-                                  ⋯
-                                </button>
                               </div>
-                            )}
-                          </div>
-                        )
-                      })}
+                            )
+                          })}
+                        </div>
+                      )}
                     </div>
                   )
                 })}
@@ -1603,151 +1564,68 @@ function App() {
               收入
             </button>
           </div>
-          <p className="helper">
-            點擊分類可查看明細；右側「⋯」可改名或封存（歷史紀錄完整保留）。
-          </p>
+          <p className="helper">點擊任一分類即可查看明細，並在明細視窗中進行改名或封存。</p>
             <div className="tx-list">
               {managedCategories
                 .filter((cat) => !cat.parentId)
                 .map((parent) => {
                   const children = managedCategories.filter((c) => c.parentId === parent.id)
                   const usedCount = categoryUsageCounts.get(`${parent.txType}::${parent.name}`) ?? 0
-                  const isParentEditing = editingCatId === parent.id
 
                   return (
-                    <div key={parent.id} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    <div key={parent.id} className="account-group">
                       <div
-                        className={`tx-item ${!isParentEditing ? 'tx-item-clickable' : ''}`}
+                        className="account-group-main"
                         onClick={() => {
-                          if (!isParentEditing) setDetailCategoryId(parent.id)
+                          setEditingCatId(null)
+                          setDetailCategoryId(parent.id)
                         }}
                       >
                         <div className="tx-left" style={{ flex: 1 }}>
-                          {isParentEditing ? (
-                            <div
-                              style={{ display: 'flex', gap: '6px', alignItems: 'center' }}
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <input
-                                className="input"
-                                type="text"
-                                maxLength={24}
-                                value={editingCatName}
-                                onChange={(e) => setEditingCatName(e.target.value)}
-                              />
-                              <button
-                                type="button"
-                                className="btn btn-primary btn-sm"
-                                disabled={busy}
-                                onClick={() => handleSaveRenameCategory(parent)}
-                              >
-                                儲存
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-outline btn-sm"
-                                onClick={() => setEditingCatId(null)}
-                              >
-                                取消
-                              </button>
-                            </div>
-                          ) : (
-                            <>
-                              <div className="tx-title">
-                                <span>{parent.name}</span>
-                                {parent.isArchived && <span className="badge pending">已封存</span>}
-                              </div>
-                              <div className="tx-meta">
-                                {children.length > 0
-                                  ? `含 ${children.length} 個子分類 · ${usedCount} 筆紀錄`
-                                  : `${usedCount} 筆紀錄`}
-                              </div>
-                            </>
-                          )}
+                          <div className="tx-title">
+                            <span>{parent.name}</span>
+                            {parent.isArchived && <span className="badge pending">已封存</span>}
+                          </div>
+                          <div className="tx-meta">
+                            {children.length > 0
+                              ? `含 ${children.length} 個子分類 · ${usedCount} 筆紀錄`
+                              : `${usedCount} 筆紀錄`}
+                          </div>
                         </div>
-                        {!isParentEditing && (
-                          <button
-                            type="button"
-                            className="icon-more-btn"
-                            aria-label="分類操作"
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              setCategoryMenuId(parent.id)
-                            }}
-                          >
-                            ⋯
-                          </button>
-                        )}
+                        <span className="picker-trigger-arrow" aria-hidden="true">
+                          ›
+                        </span>
                       </div>
 
-                      {children.map((child) => {
-                        const childUsedCount =
-                          categoryUsageCounts.get(`${child.txType}::${child.name}`) ?? 0
-                        const isChildEditing = editingCatId === child.id
-                        return (
-                          <div
-                            key={child.id}
-                            className={`tx-item sub-item ${!isChildEditing ? 'tx-item-clickable' : ''}`}
-                            onClick={() => {
-                              if (!isChildEditing) setDetailCategoryId(child.id)
-                            }}
-                          >
-                            <div className="tx-left" style={{ flex: 1 }}>
-                              {isChildEditing ? (
-                                <div
-                                  style={{ display: 'flex', gap: '6px', alignItems: 'center' }}
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  <input
-                                    className="input"
-                                    type="text"
-                                    maxLength={24}
-                                    value={editingCatName}
-                                    onChange={(e) => setEditingCatName(e.target.value)}
-                                  />
-                                  <button
-                                    type="button"
-                                    className="btn btn-primary btn-sm"
-                                    disabled={busy}
-                                    onClick={() => handleSaveRenameCategory(child)}
-                                  >
-                                    儲存
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="btn btn-outline btn-sm"
-                                    onClick={() => setEditingCatId(null)}
-                                  >
-                                    取消
-                                  </button>
-                                </div>
-                              ) : (
-                                <>
+                      {children.length > 0 && (
+                        <div className="account-group-children">
+                          {children.map((child) => {
+                            const childUsedCount =
+                              categoryUsageCounts.get(`${child.txType}::${child.name}`) ?? 0
+                            return (
+                              <div
+                                key={child.id}
+                                className="account-sub-row"
+                                onClick={() => {
+                                  setEditingCatId(null)
+                                  setDetailCategoryId(child.id)
+                                }}
+                              >
+                                <div className="tx-left" style={{ flex: 1 }}>
                                   <div className="tx-title">
-                                    <span>↳ {child.name}</span>
-                                    <span className="badge synced">子分類</span>
+                                    <span>{child.name}</span>
                                     {child.isArchived && <span className="badge pending">已封存</span>}
                                   </div>
                                   <div className="tx-meta">{childUsedCount} 筆紀錄</div>
-                                </>
-                              )}
-                            </div>
-                            {!isChildEditing && (
-                              <button
-                                type="button"
-                                className="icon-more-btn"
-                                aria-label="子分類操作"
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  setCategoryMenuId(child.id)
-                                }}
-                              >
-                                ⋯
-                              </button>
-                            )}
-                          </div>
-                        )
-                      })}
+                                </div>
+                                <span className="picker-trigger-arrow" aria-hidden="true">
+                                  ›
+                                </span>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
                     </div>
                   )
                 })}
@@ -1968,23 +1846,89 @@ function App() {
           role="dialog"
           aria-modal="true"
           onClick={(e) => {
-            if (e.target === e.currentTarget) setDetailAccountId('')
+            if (e.target === e.currentTarget) {
+              setDetailAccountId('')
+              setEditingAccId(null)
+            }
           }}
         >
           <div className="sheet-modal">
             <div className="sheet-header">
               <h2 className="card-title">
-                「{accountNameMap.get(selectedAccountDetails.account.id) || selectedAccountDetails.account.name}」交易明細 ({selectedAccountDetails.items.length})
+                {accountNameMap.get(selectedAccountDetails.account.id) || selectedAccountDetails.account.name} ({selectedAccountDetails.items.length})
               </h2>
-              <button
-                type="button"
-                className="sheet-close-btn"
-                aria-label="關閉"
-                onClick={() => setDetailAccountId('')}
-              >
-                ✕
-              </button>
+              <div className="sheet-header-actions">
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title="修改帳戶名稱"
+                  aria-label="修改帳戶名稱"
+                  disabled={busy}
+                  onClick={() => {
+                    setEditingAccId(selectedAccountDetails.account.id)
+                    setEditingAccName(selectedAccountDetails.account.name)
+                  }}
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M12 20h9" />
+                    <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title={selectedAccountDetails.account.isArchived ? '啟用帳戶' : '封存帳戶'}
+                  aria-label={selectedAccountDetails.account.isArchived ? '啟用帳戶' : '封存帳戶'}
+                  disabled={busy}
+                  onClick={() => void handleToggleArchiveAccount(selectedAccountDetails.account)}
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="2" y="4" width="20" height="5" rx="2" />
+                    <path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9" />
+                    <path d="M10 13h4" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  className="sheet-close-btn"
+                  aria-label="關閉"
+                  onClick={() => {
+                    setDetailAccountId('')
+                    setEditingAccId(null)
+                  }}
+                >
+                  ✕
+                </button>
+              </div>
             </div>
+
+            {editingAccId === selectedAccountDetails.account.id && (
+              <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                <input
+                  className="input"
+                  type="text"
+                  maxLength={32}
+                  value={editingAccName}
+                  onChange={(e) => setEditingAccName(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={busy}
+                  onClick={() => handleSaveRenameAccount(selectedAccountDetails.account)}
+                >
+                  儲存
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  onClick={() => setEditingAccId(null)}
+                >
+                  取消
+                </button>
+              </div>
+            )}
+
             {selectedAccountDetails.items.length === 0 ? (
               <p className="helper">此帳戶目前還沒有任何交易紀錄。</p>
             ) : (
@@ -2006,26 +1950,26 @@ function App() {
                       : tx.type === 'transfer'
                         ? 'transfer'
                         : 'expense'
+                  const accountLabel =
+                    tx.type === 'transfer'
+                      ? `${accountNameMap.get(tx.accountId) || tx.accountId} → ${accountNameMap.get(tx.toAccountId || '') || tx.toAccountId || ''}`
+                      : accountNameMap.get(tx.accountId) || tx.accountId
 
                   return (
                     <div key={tx.id} className="tx-item">
                       <div className="tx-left">
                         <div className="tx-title">
                           <span>{tx.category}</span>
+                          <span className="tx-account-tag">({accountLabel})</span>
                           {!tx.synced && <span className="badge pending">待同步</span>}
                         </div>
-                        <div className="tx-meta">
-                          {tx.date} ·{' '}
-                          {tx.type === 'transfer'
-                            ? `${accountNameMap.get(tx.accountId) || tx.accountId} → ${accountNameMap.get(tx.toAccountId || '') || tx.toAccountId || ''}`
-                            : accountNameMap.get(tx.accountId) || tx.accountId}
-                          {tx.note ? ` · ${tx.note}` : ''}
-                        </div>
+                        {tx.note && <div className="tx-meta">{tx.note}</div>}
                       </div>
                       <div className="tx-right">
                         <span className={`tx-amount ${amountClass}`}>
                           {amountSign}${tx.amount.toLocaleString()}
                         </span>
+                        <span className="tx-date-sub">{tx.date}</span>
                       </div>
                     </div>
                   )
@@ -2042,23 +1986,89 @@ function App() {
           role="dialog"
           aria-modal="true"
           onClick={(e) => {
-            if (e.target === e.currentTarget) setDetailCategoryId('')
+            if (e.target === e.currentTarget) {
+              setDetailCategoryId('')
+              setEditingCatId(null)
+            }
           }}
         >
           <div className="sheet-modal">
             <div className="sheet-header">
               <h2 className="card-title">
-                「{selectedCategoryDetails.category.name}」交易明細 ({selectedCategoryDetails.items.length})
+                {selectedCategoryDetails.category.name} ({selectedCategoryDetails.items.length})
               </h2>
-              <button
-                type="button"
-                className="sheet-close-btn"
-                aria-label="關閉"
-                onClick={() => setDetailCategoryId('')}
-              >
-                ✕
-              </button>
+              <div className="sheet-header-actions">
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title="修改分類名稱"
+                  aria-label="修改分類名稱"
+                  disabled={busy}
+                  onClick={() => {
+                    setEditingCatId(selectedCategoryDetails.category.id)
+                    setEditingCatName(selectedCategoryDetails.category.name)
+                  }}
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M12 20h9" />
+                    <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title={selectedCategoryDetails.category.isArchived ? '啟用分類' : '封存分類'}
+                  aria-label={selectedCategoryDetails.category.isArchived ? '啟用分類' : '封存分類'}
+                  disabled={busy}
+                  onClick={() => void handleToggleArchiveCategory(selectedCategoryDetails.category)}
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="2" y="4" width="20" height="5" rx="2" />
+                    <path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9" />
+                    <path d="M10 13h4" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  className="sheet-close-btn"
+                  aria-label="關閉"
+                  onClick={() => {
+                    setDetailCategoryId('')
+                    setEditingCatId(null)
+                  }}
+                >
+                  ✕
+                </button>
+              </div>
             </div>
+
+            {editingCatId === selectedCategoryDetails.category.id && (
+              <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                <input
+                  className="input"
+                  type="text"
+                  maxLength={24}
+                  value={editingCatName}
+                  onChange={(e) => setEditingCatName(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={busy}
+                  onClick={() => handleSaveRenameCategory(selectedCategoryDetails.category)}
+                >
+                  儲存
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  onClick={() => setEditingCatId(null)}
+                >
+                  取消
+                </button>
+              </div>
+            )}
+
             <p className="helper">
               類型：{TX_TYPE_LABELS[selectedCategoryDetails.category.txType]} · 合計金額 $
               {selectedCategoryDetails.totalAmount.toLocaleString()}
@@ -2067,29 +2077,31 @@ function App() {
               <p className="helper">此分類目前還沒有任何交易紀錄。</p>
             ) : (
               <div className="tx-list">
-                {selectedCategoryDetails.items.map((tx) => (
-                  <div key={tx.id} className="tx-item">
-                    <div className="tx-left">
-                      <div className="tx-title">
-                        <span>{tx.category}</span>
-                        {!tx.synced && <span className="badge pending">待同步</span>}
+                {selectedCategoryDetails.items.map((tx) => {
+                  const accountLabel =
+                    tx.type === 'transfer'
+                      ? `${accountNameMap.get(tx.accountId) || tx.accountId} → ${accountNameMap.get(tx.toAccountId || '') || tx.toAccountId || ''}`
+                      : accountNameMap.get(tx.accountId) || tx.accountId
+                  return (
+                    <div key={tx.id} className="tx-item">
+                      <div className="tx-left">
+                        <div className="tx-title">
+                          <span>{tx.category}</span>
+                          <span className="tx-account-tag">({accountLabel})</span>
+                          {!tx.synced && <span className="badge pending">待同步</span>}
+                        </div>
+                        {tx.note && <div className="tx-meta">{tx.note}</div>}
                       </div>
-                      <div className="tx-meta">
-                        {tx.date} ·{' '}
-                        {tx.type === 'transfer'
-                          ? `${accountNameMap.get(tx.accountId) || tx.accountId} → ${accountNameMap.get(tx.toAccountId || '') || tx.toAccountId || ''}`
-                          : accountNameMap.get(tx.accountId) || tx.accountId}
-                        {tx.note ? ` · ${tx.note}` : ''}
+                      <div className="tx-right">
+                        <span className={`tx-amount ${tx.type}`}>
+                          {tx.type === 'expense' ? '-' : tx.type === 'income' ? '+' : '⇄ '}
+                          ${tx.amount.toLocaleString()}
+                        </span>
+                        <span className="tx-date-sub">{tx.date}</span>
                       </div>
                     </div>
-                    <div className="tx-right">
-                      <span className={`tx-amount ${tx.type}`}>
-                        {tx.type === 'expense' ? '-' : tx.type === 'income' ? '+' : '⇄ '}
-                        ${tx.amount.toLocaleString()}
-                      </span>
-                    </div>
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             )}
           </div>
@@ -2195,134 +2207,6 @@ function App() {
           </div>
         </div>
       )}
-
-      {accountMenuId && (() => {
-        const target = accounts.find((a) => a.id === accountMenuId)
-        if (!target) return null
-        return (
-          <div
-            className="modal-backdrop"
-            role="dialog"
-            aria-modal="true"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setAccountMenuId('')
-            }}
-          >
-            <div className="sheet-modal">
-              <div className="sheet-header">
-                <h2 className="card-title">{target.name}</h2>
-                <button
-                  type="button"
-                  className="sheet-close-btn"
-                  aria-label="關閉"
-                  onClick={() => setAccountMenuId('')}
-                >
-                  ✕
-                </button>
-              </div>
-              <div className="action-sheet-list">
-                <button
-                  type="button"
-                  className="action-sheet-btn"
-                  onClick={() => {
-                    setAccountMenuId('')
-                    setDetailAccountId(target.id)
-                  }}
-                >
-                  查看明細
-                </button>
-                <button
-                  type="button"
-                  className="action-sheet-btn"
-                  disabled={busy}
-                  onClick={() => {
-                    setAccountMenuId('')
-                    setEditingAccId(target.id)
-                    setEditingAccName(target.name)
-                  }}
-                >
-                  修改名稱
-                </button>
-                <button
-                  type="button"
-                  className="action-sheet-btn"
-                  disabled={busy}
-                  onClick={() => {
-                    setAccountMenuId('')
-                    void handleToggleArchiveAccount(target)
-                  }}
-                >
-                  {target.isArchived ? '啟用帳戶' : '封存帳戶'}
-                </button>
-              </div>
-            </div>
-          </div>
-        )
-      })()}
-
-      {categoryMenuId && (() => {
-        const target = categoriesList.find((c) => c.id === categoryMenuId)
-        if (!target) return null
-        return (
-          <div
-            className="modal-backdrop"
-            role="dialog"
-            aria-modal="true"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setCategoryMenuId('')
-            }}
-          >
-            <div className="sheet-modal">
-              <div className="sheet-header">
-                <h2 className="card-title">{target.name}</h2>
-                <button
-                  type="button"
-                  className="sheet-close-btn"
-                  aria-label="關閉"
-                  onClick={() => setCategoryMenuId('')}
-                >
-                  ✕
-                </button>
-              </div>
-              <div className="action-sheet-list">
-                <button
-                  type="button"
-                  className="action-sheet-btn"
-                  onClick={() => {
-                    setCategoryMenuId('')
-                    setDetailCategoryId(target.id)
-                  }}
-                >
-                  查看明細
-                </button>
-                <button
-                  type="button"
-                  className="action-sheet-btn"
-                  disabled={busy}
-                  onClick={() => {
-                    setCategoryMenuId('')
-                    setEditingCatId(target.id)
-                    setEditingCatName(target.name)
-                  }}
-                >
-                  修改名稱
-                </button>
-                <button
-                  type="button"
-                  className="action-sheet-btn"
-                  disabled={busy}
-                  onClick={() => {
-                    setCategoryMenuId('')
-                    void handleToggleArchiveCategory(target)
-                  }}
-                >
-                  {target.isArchived ? '啟用分類' : '封存分類'}
-                </button>
-              </div>
-            </div>
-          </div>
-        )
-      })()}
 
       {tab === 'settings' && (
         <section className="card">
