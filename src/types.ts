@@ -60,8 +60,8 @@ export const ACCOUNT_TYPE_LABELS: Record<AccountType, string> = {
 }
 
 export const ACCOUNT_POLARITY_LABELS: Record<AccountPolarity, string> = {
-  asset: '正項帳戶',
-  liability: '負項帳戶',
+  asset: '資產',
+  liability: '負債',
 }
 
 export function defaultPolarityForAccountType(type: AccountType): AccountPolarity {
@@ -120,13 +120,6 @@ export const INCOME_CATEGORIES = [
   '其他',
 ] as const
 
-export const TRANSFER_CATEGORIES = [
-  '帳戶轉帳',
-  '信用卡繳款',
-  '提款 / 存款',
-  '資金調撥',
-] as const
-
 export const DEFAULT_CATEGORIES: CategoryItem[] = [
   ...EXPENSE_CATEGORIES.map((name, idx) => ({
     id: `CAT-EXP-${idx + 1}`,
@@ -139,13 +132,6 @@ export const DEFAULT_CATEGORIES: CategoryItem[] = [
     id: `CAT-INC-${idx + 1}`,
     name,
     txType: 'income' as const,
-    isArchived: false,
-    sortOrder: idx + 1,
-  })),
-  ...TRANSFER_CATEGORIES.map((name, idx) => ({
-    id: `CAT-TRF-${idx + 1}`,
-    name,
-    txType: 'transfer' as const,
     isArchived: false,
     sortOrder: idx + 1,
   })),
