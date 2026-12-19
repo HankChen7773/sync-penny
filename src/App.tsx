@@ -299,25 +299,43 @@ function App() {
     [transactions],
   )
 
-  const currentMonthPrefix = date.slice(0, 7)
-  const monthlyStats = useMemo(() => {
-    let expense = 0
-    let income = 0
-    for (const tx of transactions) {
-      if (!tx.date.startsWith(currentMonthPrefix)) continue
-      if (tx.type === 'expense') expense += tx.amount
-      else if (tx.type === 'income') income += tx.amount
-    }
-    return { expense, income, net: income - expense }
-  }, [transactions, currentMonthPrefix])
-
   const [todayLabelDate] = useState<string>(() => getTodayDateString())
   const [yesterdayLabelDate] = useState<string>(() => getYesterdayDateString())
   const [listFilterDate, setListFilterDate] = useState<string>('')
+  const [pickerMode, setPickerMode] = useState<'category' | 'account' | 'toAccount' | null>(null)
+  const [pickerSearch, setPickerSearch] = useState('')
   const [detailAccountId, setDetailAccountId] = useState<string>('')
   const [detailCategoryId, setDetailCategoryId] = useState<string>('')
   const [showAddAccountModal, setShowAddAccountModal] = useState(false)
   const [showAddCategoryModal, setShowAddCategoryModal] = useState(false)
+
+  const availableDates = useMemo(() => {
+    const unique = new Set<string>()
+    for (const tx of transactions) {
+      if (tx.date) unique.add(tx.date)
+    }
+    return Array.from(unique)
+      .sort((a, b) => b.localeCompare(a))
+      .map((d) => ({
+        date: d,
+        label:
+          d === todayLabelDate
+            ? '今天'
+            : d === yesterdayLabelDate
+              ? '昨天'
+              : d.slice(5).replace('-', '/'),
+      }))
+  }, [transactions, todayLabelDate, yesterdayLabelDate])
+
+  const categoryDisplayMap = useMemo(() => {
+    const rawMap = new Map(categoriesList.map((c) => [c.id, c]))
+    const displayMap = new Map<string, string>()
+    for (const cat of categoriesList) {
+      const parent = cat.parentId ? rawMap.get(cat.parentId) : undefined
+      displayMap.set(`${cat.txType}::${cat.name}`, parent ? `${parent.name} / ${cat.name}` : cat.name)
+    }
+    return displayMap
+  }, [categoriesList])
 
   const groupedTransactions = useMemo(() => {
     const source = listFilterDate
@@ -1105,55 +1123,58 @@ function App() {
 
           <div className="field">
             <label>分類</label>
-            {orderedActiveCategories.length === 0 ? (
-              <p className="helper">此類型目前無可用分類，請先到「分類」頁新增或啟用。</p>
-            ) : (
-              <div className="chips">
-                {orderedActiveCategories.map((cat) => (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    className={`chip ${category === cat.name ? 'selected' : ''}`}
-                    onClick={() => setCategory(cat.name)}
-                  >
-                    {cat.parentId ? `↳ ${cat.name}` : cat.name}
-                  </button>
-                ))}
-              </div>
-            )}
+            <button
+              type="button"
+              className="picker-trigger"
+              onClick={() => {
+                setPickerSearch('')
+                setPickerMode('category')
+              }}
+            >
+              <span>
+                {orderedActiveCategories.length === 0
+                  ? '目前無可用分類（點此或前往分類頁新增）'
+                  : categoryDisplayMap.get(`${txType}::${category}`) || category || '請選擇分類'}
+              </span>
+              <span className="picker-trigger-arrow" aria-hidden="true">
+                ›
+              </span>
+            </button>
           </div>
 
           <div className="row-2">
             <div className="field">
-              <label htmlFor="account">{txType === 'transfer' ? '轉出帳戶' : '帳戶'}</label>
-              <select
-                id="account"
-                className="select"
-                value={accountId}
-                onChange={(e) => setAccountId(e.target.value)}
+              <label>{txType === 'transfer' ? '轉出帳戶' : '帳戶'}</label>
+              <button
+                type="button"
+                className="picker-trigger"
+                onClick={() => {
+                  setPickerSearch('')
+                  setPickerMode('account')
+                }}
               >
-                {orderedActiveAccounts.map((acc) => (
-                  <option key={acc.id} value={acc.id}>
-                    {acc.parentId ? `↳ ${accountNameMap.get(acc.id)}` : acc.name}
-                  </option>
-                ))}
-              </select>
+                <span>{accountNameMap.get(accountId) || '請選擇帳戶'}</span>
+                <span className="picker-trigger-arrow" aria-hidden="true">
+                  ›
+                </span>
+              </button>
             </div>
             {txType === 'transfer' ? (
               <div className="field">
-                <label htmlFor="to-account">轉入帳戶</label>
-                <select
-                  id="to-account"
-                  className="select"
-                  value={toAccountId}
-                  onChange={(e) => setToAccountId(e.target.value)}
+                <label>轉入帳戶</label>
+                <button
+                  type="button"
+                  className="picker-trigger"
+                  onClick={() => {
+                    setPickerSearch('')
+                    setPickerMode('toAccount')
+                  }}
                 >
-                  {activeAccounts.map((acc) => (
-                    <option key={acc.id} value={acc.id}>
-                      {acc.name}
-                    </option>
-                  ))}
-                </select>
+                  <span>{accountNameMap.get(toAccountId) || '請選擇轉入帳戶'}</span>
+                  <span className="picker-trigger-arrow" aria-hidden="true">
+                    ›
+                  </span>
+                </button>
               </div>
             ) : (
               <div className="field">
@@ -1208,30 +1229,10 @@ function App() {
       )}
 
       {tab === 'list' && (
-        <>
-          <section className="hero-card">
-            <div>
-              <div className="hero-label">{currentMonthPrefix} 本月結餘</div>
-              <div className="hero-amount">
-                {monthlyStats.net < 0 ? '-' : ''}$
-                {Math.abs(monthlyStats.net).toLocaleString()}
-              </div>
-            </div>
-            <div className="summary-grid">
-              <div className="summary-box">
-                <div className="summary-label">支出</div>
-                <div className="summary-value expense">-${monthlyStats.expense.toLocaleString()}</div>
-              </div>
-              <div className="summary-box">
-                <div className="summary-label">收入</div>
-                <div className="summary-value income">+${monthlyStats.income.toLocaleString()}</div>
-              </div>
-              <div className="summary-box">
-                <div className="summary-label">紀錄數</div>
-                <div className="summary-value">{transactions.length} 筆</div>
-              </div>
-            </div>
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+        <section className="card">
+          <div className="section-header">
+            <h2 className="card-title">交易明細 ({transactions.length})</h2>
+            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
               {pendingTransactions.length > 0 && (
                 <button
                   type="button"
@@ -1239,7 +1240,7 @@ function App() {
                   disabled={busy}
                   onClick={() => syncPendingToGoogle()}
                 >
-                  立即同步待上傳 ({pendingTransactions.length})
+                  同步 ({pendingTransactions.length})
                 </button>
               )}
               {isAuthValid && isSheetConfigured && (
@@ -1249,90 +1250,95 @@ function App() {
                   disabled={busy}
                   onClick={() => pullFromSheet(false)}
                 >
-                  {busy ? '讀取中...' : '重新同步'}
+                  {busy ? '同步中...' : '重新同步'}
                 </button>
               )}
             </div>
-          </section>
+          </div>
 
-          <section className="card">
-            <h2 className="card-title">交易明細</h2>
-            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+          <div className="date-scroller" role="tablist" aria-label="日期快速切換">
+            <button
+              type="button"
+              className={`date-pill ${listFilterDate === '' ? 'active' : ''}`}
+              onClick={() => setListFilterDate('')}
+            >
+              全部
+            </button>
+            {availableDates.map((d) => (
+              <button
+                key={d.date}
+                type="button"
+                className={`date-pill ${listFilterDate === d.date ? 'active' : ''}`}
+                onClick={() => setListFilterDate(d.date)}
+              >
+                {d.label}
+              </button>
+            ))}
+          </div>
+
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+            <input
+              aria-label="指定日期篩選"
+              className="input"
+              type="date"
+              style={{ padding: '7px 10px', fontSize: '0.84rem' }}
+              value={listFilterDate}
+              onChange={(e) => setListFilterDate(e.target.value)}
+            />
+            {listFilterDate && (
               <button
                 type="button"
-                className={`chip ${listFilterDate === '' ? 'selected' : ''}`}
+                className="btn btn-outline btn-sm"
                 onClick={() => setListFilterDate('')}
               >
-                全部日期
+                清除
               </button>
-              <button
-                type="button"
-                className={`chip ${listFilterDate === todayLabelDate ? 'selected' : ''}`}
-                onClick={() => setListFilterDate(todayLabelDate)}
-              >
-                今天
-              </button>
-              <button
-                type="button"
-                className={`chip ${listFilterDate === yesterdayLabelDate ? 'selected' : ''}`}
-                onClick={() => setListFilterDate(yesterdayLabelDate)}
-              >
-                昨天
-              </button>
-              <input
-                aria-label="篩選特定日期"
-                className="input"
-                type="date"
-                style={{ width: 'auto', flex: '1 1 135px', padding: '6px 10px' }}
-                value={listFilterDate}
-                onChange={(e) => setListFilterDate(e.target.value)}
-              />
-            </div>
+            )}
+          </div>
 
-            {groupedTransactions.length === 0 ? (
-              <p className="helper">
-                {listFilterDate
-                  ? `「${listFilterDate}」沒有交易紀錄`
-                  : '目前還沒有記帳資料，快去記下第一筆吧！'}
-              </p>
-            ) : (
-              <div className="tx-list">
-                {groupedTransactions.map((group) => (
-                  <div key={group.dateKey} style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                    <div className="date-group-header">
-                      <span>{group.label}</span>
-                      {group.dailyExpense > 0 && (
-                        <span>支出 -${group.dailyExpense.toLocaleString()}</span>
-                      )}
-                    </div>
-                    {group.items.map((tx) => (
-                      <div key={tx.id} className="tx-item">
-                        <div className="tx-left">
-                          <div className="tx-title">
-                            <span>{tx.category}</span>
-                            {!tx.synced && <span className="badge pending">待同步</span>}
-                          </div>
-                          <div className="tx-meta">
-                            {tx.type === 'transfer'
-                              ? `${accountNameMap.get(tx.accountId) || tx.accountId} → ${accountNameMap.get(tx.toAccountId || '') || tx.toAccountId || ''}`
-                              : accountNameMap.get(tx.accountId) || tx.accountId}
-                            {tx.note ? ` · ${tx.note}` : ''}
-                          </div>
+          {groupedTransactions.length === 0 ? (
+            <p className="helper">
+              {listFilterDate
+                ? `「${listFilterDate}」沒有交易紀錄`
+                : '目前還沒有記帳資料，快去記下第一筆吧！'}
+            </p>
+          ) : (
+            <div className="tx-list">
+              {groupedTransactions.map((group) => (
+                <div key={group.dateKey} style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  <div className="date-group-header">
+                    <span>{group.label}</span>
+                    {group.dailyExpense > 0 && (
+                      <span>支出 -${group.dailyExpense.toLocaleString()}</span>
+                    )}
+                  </div>
+                  {group.items.map((tx) => (
+                    <div key={tx.id} className="tx-item">
+                      <div className="tx-left">
+                        <div className="tx-title">
+                          <span>{tx.category}</span>
+                          {!tx.synced && <span className="badge pending">待同步</span>}
                         </div>
-                        <div className="tx-right">
-                          <span className={`tx-amount ${tx.type}`}>
-                            {tx.type === 'expense' ? '-' : tx.type === 'income' ? '+' : '⇄ '}
-                            ${tx.amount.toLocaleString()}
-                          </span>
+                        <div className="tx-meta">
+                          {tx.type === 'transfer'
+                            ? `${accountNameMap.get(tx.accountId) || tx.accountId} → ${accountNameMap.get(tx.toAccountId || '') || tx.toAccountId || ''}`
+                            : accountNameMap.get(tx.accountId) || tx.accountId}
+                          {tx.note ? ` · ${tx.note}` : ''}
                         </div>
                       </div>
-                    ))}
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-        </>
+                      <div className="tx-right">
+                        <span className={`tx-amount ${tx.type}`}>
+                          {tx.type === 'expense' ? '-' : tx.type === 'income' ? '+' : '⇄ '}
+                          ${tx.amount.toLocaleString()}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
       )}
 
       {tab === 'accounts' && (
@@ -1345,7 +1351,7 @@ function App() {
                 {Math.abs(accountSummary.netWorth).toLocaleString()}
               </div>
             </div>
-            <div className="summary-grid">
+            <div className="summary-grid-2">
               <div className="summary-box">
                 <div className="summary-label">正項帳戶</div>
                 <div className="summary-value income">${accountSummary.assets.toLocaleString()}</div>
@@ -1355,10 +1361,6 @@ function App() {
                 <div className="summary-value expense">
                   ${accountSummary.liabilities.toLocaleString()}
                 </div>
-              </div>
-              <div className="summary-box">
-                <div className="summary-label">活躍帳戶</div>
-                <div className="summary-value">{activeAccounts.length} 個</div>
               </div>
             </div>
           </section>
@@ -2132,6 +2134,106 @@ function App() {
                     </div>
                   </div>
                 ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {pickerMode && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPickerMode(null)
+          }}
+        >
+          <div className="sheet-modal">
+            <div className="sheet-header">
+              <h2 className="card-title">
+                {pickerMode === 'category'
+                  ? `選擇${TX_TYPE_LABELS[txType]}分類`
+                  : pickerMode === 'toAccount'
+                    ? '選擇轉入帳戶'
+                    : txType === 'transfer'
+                      ? '選擇轉出帳戶'
+                      : '選擇帳戶'}
+              </h2>
+              <button
+                type="button"
+                className="sheet-close-btn"
+                aria-label="關閉"
+                onClick={() => setPickerMode(null)}
+              >
+                ✕
+              </button>
+            </div>
+            <input
+              className="input"
+              type="search"
+              placeholder={pickerMode === 'category' ? '搜尋分類名稱...' : '搜尋帳戶名稱...'}
+              value={pickerSearch}
+              onChange={(e) => setPickerSearch(e.target.value)}
+            />
+            {pickerMode === 'category' ? (
+              <div className="tx-list">
+                {orderedActiveCategories
+                  .filter((cat) => {
+                    const kw = pickerSearch.trim().toLowerCase()
+                    if (!kw) return true
+                    const full = (categoryDisplayMap.get(`${txType}::${cat.name}`) || cat.name).toLowerCase()
+                    return full.includes(kw)
+                  })
+                  .map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      className={`picker-option ${cat.parentId && !pickerSearch.trim() ? 'sub-option' : ''} ${category === cat.name ? 'selected' : ''}`}
+                      onClick={() => {
+                        setCategory(cat.name)
+                        setPickerMode(null)
+                      }}
+                    >
+                      <span>{cat.parentId ? `↳ ${cat.name}` : cat.name}</span>
+                      {category === cat.name && <span className="badge synced">已選</span>}
+                    </button>
+                  ))}
+              </div>
+            ) : (
+              <div className="tx-list">
+                {orderedActiveAccounts
+                  .filter((acc) => {
+                    const kw = pickerSearch.trim().toLowerCase()
+                    if (!kw) return true
+                    const full = (accountNameMap.get(acc.id) || acc.name).toLowerCase()
+                    return full.includes(kw)
+                  })
+                  .map((acc) => {
+                    const currentId = pickerMode === 'toAccount' ? toAccountId : accountId
+                    const isSelected = currentId === acc.id
+                    const bal = accountBalances.get(acc.id) ?? acc.initialBalance
+                    return (
+                      <button
+                        key={acc.id}
+                        type="button"
+                        className={`picker-option ${acc.parentId && !pickerSearch.trim() ? 'sub-option' : ''} ${isSelected ? 'selected' : ''}`}
+                        onClick={() => {
+                          if (pickerMode === 'toAccount') setToAccountId(acc.id)
+                          else setAccountId(acc.id)
+                          setPickerMode(null)
+                        }}
+                      >
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                          <span>{acc.parentId ? `↳ ${acc.name}` : acc.name}</span>
+                          <span className="tx-meta">{ACCOUNT_TYPE_LABELS[acc.type]}</span>
+                        </div>
+                        <span className={`tx-amount ${bal < 0 ? 'expense' : 'income'}`}>
+                          ${bal.toLocaleString()}
+                        </span>
+                      </button>
+                    )
+                  })}
               </div>
             )}
           </div>
