@@ -62,6 +62,15 @@ function getTodayDateString(): string {
   return `${y}-${m}-${d}`
 }
 
+function getYesterdayDateString(): string {
+  const d = new Date()
+  d.setDate(d.getDate() - 1)
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
 function generateTransactionId(dateStr: string, cat: string): string {
   const compactDate = dateStr.replace(/-/g, '')
   return `${compactDate}-${cat}-${Date.now()}`
@@ -301,6 +310,34 @@ function App() {
     }
     return { expense, income, net: income - expense }
   }, [transactions, currentMonthPrefix])
+
+  const [todayLabelDate] = useState<string>(() => getTodayDateString())
+  const [yesterdayLabelDate] = useState<string>(() => getYesterdayDateString())
+
+  const groupedTransactions = useMemo(() => {
+    const groups = new Map<string, Transaction[]>()
+    for (const tx of transactions) {
+      const key = tx.date || '未知日期'
+      const list = groups.get(key)
+      if (list) list.push(tx)
+      else groups.set(key, [tx])
+    }
+
+    return Array.from(groups.entries())
+      .sort(([a], [b]) => b.localeCompare(a))
+      .map(([dateKey, items]) => {
+        const label =
+          dateKey === todayLabelDate
+            ? `今天 · ${dateKey}`
+            : dateKey === yesterdayLabelDate
+              ? `昨天 · ${dateKey}`
+              : dateKey
+        const dailyExpense = items
+          .filter((i) => i.type === 'expense')
+          .reduce((sum, i) => sum + i.amount, 0)
+        return { dateKey, label, items, dailyExpense }
+      })
+  }, [transactions, todayLabelDate, yesterdayLabelDate])
 
   const accountBalances = useMemo(() => {
     const balances = new Map<string, number>()
@@ -907,9 +944,12 @@ function App() {
     <div className="app-shell">
       <header className="topbar">
         <div className="brand">
-          <h1 className="brand-title">SyncPenny</h1>
+          <h1 className="brand-title">
+            <span className="brand-dot" aria-hidden="true" />
+            SyncPenny
+          </h1>
           <span className="brand-sub">
-            {config.spreadsheetTitle ? `帳本：${config.spreadsheetTitle}` : '個人 Google Sheet 記帳'}
+            {config.spreadsheetTitle ? config.spreadsheetTitle : '個人 Google Sheet 錢包'}
           </span>
         </div>
         <span className={`status-pill ${isAuthValid && isSheetConfigured ? 'connected' : 'disconnected'}`}>
@@ -969,20 +1009,46 @@ function App() {
             </button>
           </div>
 
-          <div className="field">
-            <label htmlFor="amount">金額 (NT$)</label>
-            <input
-              id="amount"
-              className="input amount-input"
-              type="number"
-              inputMode="decimal"
-              min="1"
-              step="any"
-              placeholder="0"
-              value={amountInput}
-              onChange={(e) => setAmountInput(e.target.value)}
-              required
-            />
+          <div className="amount-stage">
+            <div className="amount-row">
+              <span className="amount-currency">NT$</span>
+              <input
+                id="amount"
+                className="amount-display-input"
+                type="number"
+                inputMode="decimal"
+                min="1"
+                step="any"
+                placeholder="0"
+                value={amountInput}
+                onChange={(e) => setAmountInput(e.target.value)}
+                required
+              />
+            </div>
+            <div className="quick-amounts">
+              {[100, 500, 1000].map((val) => (
+                <button
+                  key={val}
+                  type="button"
+                  className="quick-pill"
+                  onClick={() => {
+                    const current = Number(amountInput) || 0
+                    setAmountInput(String(current + val))
+                  }}
+                >
+                  +{val.toLocaleString()}
+                </button>
+              ))}
+              {amountInput && (
+                <button
+                  type="button"
+                  className="quick-pill"
+                  onClick={() => setAmountInput('')}
+                >
+                  清除
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="field">
@@ -1091,20 +1157,26 @@ function App() {
 
       {tab === 'list' && (
         <>
-          <section className="card">
-            <h2 className="card-title">{currentMonthPrefix} 本月統計</h2>
+          <section className="hero-card">
+            <div>
+              <div className="hero-label">{currentMonthPrefix} 本月結餘</div>
+              <div className="hero-amount">
+                {monthlyStats.net < 0 ? '-' : ''}$
+                {Math.abs(monthlyStats.net).toLocaleString()}
+              </div>
+            </div>
             <div className="summary-grid">
               <div className="summary-box">
                 <div className="summary-label">支出</div>
-                <div className="summary-value expense">${monthlyStats.expense.toLocaleString()}</div>
+                <div className="summary-value expense">-${monthlyStats.expense.toLocaleString()}</div>
               </div>
               <div className="summary-box">
                 <div className="summary-label">收入</div>
-                <div className="summary-value income">${monthlyStats.income.toLocaleString()}</div>
+                <div className="summary-value income">+${monthlyStats.income.toLocaleString()}</div>
               </div>
               <div className="summary-box">
-                <div className="summary-label">結餘</div>
-                <div className="summary-value">${monthlyStats.net.toLocaleString()}</div>
+                <div className="summary-label">紀錄數</div>
+                <div className="summary-value">{transactions.length} 筆</div>
               </div>
             </div>
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -1125,41 +1197,48 @@ function App() {
                   disabled={busy}
                   onClick={() => pullFromSheet(false)}
                 >
-                  {busy ? '讀取中...' : '從 Google Sheet 重新讀取'}
+                  {busy ? '讀取中...' : '重新同步'}
                 </button>
               )}
             </div>
           </section>
 
           <section className="card">
-            <h2 className="card-title">近期紀錄 ({transactions.length})</h2>
+            <h2 className="card-title">交易明細</h2>
             {transactions.length === 0 ? (
               <p className="helper">目前還沒有記帳資料，快去記下第一筆吧！</p>
             ) : (
               <div className="tx-list">
-                {transactions.map((tx) => (
-                  <div key={tx.id} className="tx-item">
-                    <div className="tx-left">
-                      <div className="tx-title">
-                        <span>{tx.category}</span>
-                        <span className={`badge ${tx.synced ? 'synced' : 'pending'}`}>
-                          {tx.synced ? '已同步' : '待同步'}
-                        </span>
-                      </div>
-                      <div className="tx-meta">
-                        {tx.date} ·{' '}
-                        {tx.type === 'transfer'
-                          ? `${accountNameMap.get(tx.accountId) || tx.accountId} → ${accountNameMap.get(tx.toAccountId || '') || tx.toAccountId || ''}`
-                          : accountNameMap.get(tx.accountId) || tx.accountId}
-                        {tx.note ? ` · ${tx.note}` : ''}
-                      </div>
+                {groupedTransactions.map((group) => (
+                  <div key={group.dateKey} style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    <div className="date-group-header">
+                      <span>{group.label}</span>
+                      {group.dailyExpense > 0 && (
+                        <span>支出 -${group.dailyExpense.toLocaleString()}</span>
+                      )}
                     </div>
-                    <div className="tx-right">
-                      <span className={`tx-amount ${tx.type}`}>
-                        {tx.type === 'expense' ? '-' : tx.type === 'income' ? '+' : '⇄ '}
-                        ${tx.amount.toLocaleString()}
-                      </span>
-                    </div>
+                    {group.items.map((tx) => (
+                      <div key={tx.id} className="tx-item">
+                        <div className="tx-left">
+                          <div className="tx-title">
+                            <span>{tx.category}</span>
+                            {!tx.synced && <span className="badge pending">待同步</span>}
+                          </div>
+                          <div className="tx-meta">
+                            {tx.type === 'transfer'
+                              ? `${accountNameMap.get(tx.accountId) || tx.accountId} → ${accountNameMap.get(tx.toAccountId || '') || tx.toAccountId || ''}`
+                              : accountNameMap.get(tx.accountId) || tx.accountId}
+                            {tx.note ? ` · ${tx.note}` : ''}
+                          </div>
+                        </div>
+                        <div className="tx-right">
+                          <span className={`tx-amount ${tx.type}`}>
+                            {tx.type === 'expense' ? '-' : tx.type === 'income' ? '+' : '⇄ '}
+                            ${tx.amount.toLocaleString()}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 ))}
               </div>
@@ -1170,8 +1249,14 @@ function App() {
 
       {tab === 'accounts' && (
         <>
-          <section className="card">
-            <h2 className="card-title">資產與負債概況</h2>
+          <section className="hero-card">
+            <div>
+              <div className="hero-label">淨資產總覽</div>
+              <div className="hero-amount">
+                {accountSummary.netWorth < 0 ? '-' : ''}$
+                {Math.abs(accountSummary.netWorth).toLocaleString()}
+              </div>
+            </div>
             <div className="summary-grid">
               <div className="summary-box">
                 <div className="summary-label">正項帳戶</div>
@@ -1184,8 +1269,8 @@ function App() {
                 </div>
               </div>
               <div className="summary-box">
-                <div className="summary-label">淨資產</div>
-                <div className="summary-value">${accountSummary.netWorth.toLocaleString()}</div>
+                <div className="summary-label">活躍帳戶</div>
+                <div className="summary-value">{activeAccounts.length} 個</div>
               </div>
             </div>
           </section>
@@ -1291,8 +1376,7 @@ function App() {
                         return (
                           <div
                             key={child.id}
-                            className="tx-item"
-                            style={{ marginLeft: '18px', borderLeft: '3px solid #94a3b8' }}
+                            className="tx-item sub-item"
                           >
                             <div className="tx-left" style={{ flex: 1 }}>
                               {isChildEditing ? (
@@ -1642,8 +1726,7 @@ function App() {
                         return (
                           <div
                             key={child.id}
-                            className="tx-item"
-                            style={{ marginLeft: '18px', borderLeft: '3px solid #94a3b8' }}
+                            className="tx-item sub-item"
                           >
                             <div className="tx-left" style={{ flex: 1 }}>
                               {isChildEditing ? (
@@ -1769,35 +1852,53 @@ function App() {
             className={`nav-btn ${tab === 'add' ? 'active' : ''}`}
             onClick={() => handleSelectTab('add')}
           >
-            記帳
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M12 8v8M8 12h8" />
+            </svg>
+            <span>記帳</span>
           </button>
           <button
             type="button"
             className={`nav-btn ${tab === 'list' ? 'active' : ''}`}
             onClick={() => handleSelectTab('list')}
           >
-            明細 ({transactions.length})
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />
+            </svg>
+            <span>明細</span>
           </button>
           <button
             type="button"
             className={`nav-btn ${tab === 'accounts' ? 'active' : ''}`}
             onClick={() => handleSelectTab('accounts')}
           >
-            帳戶 ({activeAccounts.length})
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="2" y="5" width="20" height="14" rx="3" />
+              <path d="M2 10h20" />
+            </svg>
+            <span>帳戶</span>
           </button>
           <button
             type="button"
             className={`nav-btn ${tab === 'categories' ? 'active' : ''}`}
             onClick={() => handleSelectTab('categories')}
           >
-            分類
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M4 6h7v7H4zM14 6h6v6h-6zM4 16h6v4H4zM14 15h6v5h-6z" />
+            </svg>
+            <span>分類</span>
           </button>
           <button
             type="button"
             className={`nav-btn ${tab === 'settings' ? 'active' : ''}`}
             onClick={() => handleSelectTab('settings')}
           >
-            設定
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+            <span>設定</span>
           </button>
         </div>
       </nav>

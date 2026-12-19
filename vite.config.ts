@@ -13,8 +13,8 @@ export default defineConfig({
         name: 'SyncPenny',
         short_name: 'SyncPenny',
         description: '連結個人 Google Sheet 的 PWA 記帳服務',
-        theme_color: '#0f172a',
-        background_color: '#ffffff',
+        theme_color: '#070B14',
+        background_color: '#070B14',
         display: 'standalone',
         icons: [
           {
