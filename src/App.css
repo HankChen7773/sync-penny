@@ -618,6 +618,42 @@ input[type='date'].input {
   gap: 14px;
 }
 
+.sheet-modal.detail-sheet-modal {
+  height: 76dvh;
+  max-height: 84dvh;
+  overflow-y: hidden;
+}
+
+.detail-tx-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.detail-period-selects {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.detail-period-select {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(30, 41, 59, 0.85);
+  color: #e2e8f0;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.detail-period-select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
 .sheet-header {
   display: flex;
   align-items: center;

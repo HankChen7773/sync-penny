@@ -83,16 +83,6 @@ function getYesterdayDateString(): string {
   return `${y}-${m}-${day}`
 }
 
-function shiftPeriodString(current: string, mode: 'month' | 'year', delta: number): string {
-  if (mode === 'year') {
-    const year = Number(current.slice(0, 4)) || 2026
-    return String(year + delta)
-  }
-  const [yStr, mStr] = current.split('-')
-  const d = new Date(Number(yStr) || 2026, (Number(mStr) || 1) - 1 + delta, 1)
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
-}
-
 function getScheduledDateForMonth(monthStr: string, dayOfMonth: number): string {
   const [yStr, mStr] = monthStr.split('-')
   const year = Number(yStr) || 2026
@@ -491,6 +481,24 @@ function App() {
     todayLabelDate,
     yesterdayLabelDate,
   ])
+
+  const detailYearOptions = useMemo(() => {
+    const currentYear = Number(todayLabelDate.slice(0, 4)) || 2026
+    let minY = currentYear - 5
+    let maxY = currentYear + 1
+    for (const tx of transactions) {
+      const y = Number(tx.date.slice(0, 4))
+      if (Number.isFinite(y) && y > 1900 && y < 2200) {
+        if (y < minY) minY = y
+        if (y > maxY) maxY = y
+      }
+    }
+    const years: string[] = []
+    for (let y = maxY; y >= minY; y--) {
+      years.push(String(y))
+    }
+    return years
+  }, [todayLabelDate, transactions])
 
   const selectedAccountDetails = useMemo(() => {
     if (!detailAccountId) return null
@@ -1952,6 +1960,8 @@ function App() {
                         className="account-group-main"
                         onClick={() => {
                           setEditingAccId(null)
+                          setAccDetailPeriodMode('month')
+                          setAccDetailPeriodValue(todayLabelDate.slice(0, 7))
                           setDetailAccountId(parent.id)
                         }}
                       >
@@ -1987,6 +1997,8 @@ function App() {
                                 className="account-sub-row"
                                 onClick={() => {
                                   setEditingAccId(null)
+                                  setAccDetailPeriodMode('month')
+                                  setAccDetailPeriodValue(todayLabelDate.slice(0, 7))
                                   setDetailAccountId(child.id)
                                 }}
                               >
@@ -2075,6 +2087,8 @@ function App() {
                     className={`cat-tile ${cat.parentId ? 'sub' : ''} ${cat.isArchived ? 'archived' : ''}`}
                     onClick={() => {
                       setEditingCatId(null)
+                      setCatDetailPeriodMode('month')
+                      setCatDetailPeriodValue(todayLabelDate.slice(0, 7))
                       setDetailCategoryId(cat.id)
                     }}
                   >
@@ -2284,7 +2298,7 @@ function App() {
             }
           }}
         >
-          <div className="sheet-modal">
+          <div className="sheet-modal detail-sheet-modal">
             <div className="sheet-header">
               <h2 className="card-title">
                 {accountNameMap.get(selectedAccountDetails.account.id) || selectedAccountDetails.account.name} ({selectedAccountDetails.items.length})
@@ -2371,7 +2385,7 @@ function App() {
                     setAccDetailPeriodMode('month')
                     if (accDetailPeriodValue.length === 4) {
                       setAccDetailPeriodValue(
-                        `${accDetailPeriodValue}-${getTodayDateString().slice(5, 7)}`,
+                        `${accDetailPeriodValue}-${todayLabelDate.slice(5, 7)}`,
                       )
                     }
                   }}
@@ -2384,42 +2398,50 @@ function App() {
                   style={{ padding: '5px 8px', fontSize: '0.78rem' }}
                   onClick={() => {
                     setAccDetailPeriodMode('year')
-                    setAccDetailPeriodValue(accDetailPeriodValue.slice(0, 4))
                   }}
                 >
                   年
                 </button>
               </div>
-              <div className="cw-month-nav">
-                <button
-                  type="button"
-                  className="btn btn-outline btn-sm"
-                  aria-label="上一區間"
-                  onClick={() =>
-                    setAccDetailPeriodValue((prev) =>
-                      shiftPeriodString(prev, accDetailPeriodMode, -1),
-                    )
-                  }
+              <div className="detail-period-selects">
+                <select
+                  className="detail-period-select"
+                  aria-label="選擇年份"
+                  value={accDetailPeriodValue.slice(0, 4)}
+                  onChange={(e) => {
+                    const nextYear = e.target.value
+                    setAccDetailPeriodValue((prev) => {
+                      const monthPart = prev.slice(5, 7) || todayLabelDate.slice(5, 7)
+                      return `${nextYear}-${monthPart}`
+                    })
+                  }}
                 >
-                  ‹
-                </button>
-                <span className="cw-month-label">
-                  {accDetailPeriodMode === 'year'
-                    ? `${accDetailPeriodValue.slice(0, 4)}年`
-                    : `${accDetailPeriodValue.slice(0, 4)}年 ${Number(accDetailPeriodValue.slice(5, 7))}月`}
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-outline btn-sm"
-                  aria-label="下一區間"
-                  onClick={() =>
-                    setAccDetailPeriodValue((prev) =>
-                      shiftPeriodString(prev, accDetailPeriodMode, 1),
-                    )
-                  }
-                >
-                  ›
-                </button>
+                  {detailYearOptions.map((y) => (
+                    <option key={y} value={y}>
+                      {y}年
+                    </option>
+                  ))}
+                </select>
+                {accDetailPeriodMode === 'month' && (
+                  <select
+                    className="detail-period-select"
+                    aria-label="選擇月份"
+                    value={accDetailPeriodValue.slice(5, 7) || todayLabelDate.slice(5, 7)}
+                    onChange={(e) => {
+                      const nextMonth = e.target.value
+                      setAccDetailPeriodValue((prev) => `${prev.slice(0, 4)}-${nextMonth}`)
+                    }}
+                  >
+                    {Array.from({ length: 12 }, (_, idx) => {
+                      const m = String(idx + 1).padStart(2, '0')
+                      return (
+                        <option key={m} value={m}>
+                          {idx + 1}月
+                        </option>
+                      )
+                    })}
+                  </select>
+                )}
               </div>
             </div>
 
@@ -2428,53 +2450,55 @@ function App() {
               {Math.abs(selectedAccountDetails.periodNet).toLocaleString()}
             </p>
 
-            {selectedAccountDetails.items.length === 0 ? (
-              <p className="helper">此區間沒有交易紀錄。</p>
-            ) : (
-              <div className="tx-list">
-                {selectedAccountDetails.items.map((tx) => {
-                  const isIncomingTransfer =
-                    tx.type === 'transfer' &&
-                    Boolean(tx.toAccountId && selectedAccountDetails.scopeIds.has(tx.toAccountId)) &&
-                    !selectedAccountDetails.scopeIds.has(tx.accountId)
-                  const amountSign =
-                    tx.type === 'income' || isIncomingTransfer
-                      ? '+'
-                      : tx.type === 'expense' || tx.type === 'transfer'
-                        ? '-'
-                        : ''
-                  const amountClass =
-                    tx.type === 'income' || isIncomingTransfer
-                      ? 'income'
-                      : tx.type === 'transfer'
-                        ? 'transfer'
-                        : 'expense'
-                  const accountLabel =
-                    tx.type === 'transfer'
-                      ? `${accountNameMap.get(tx.accountId) || tx.accountId} → ${accountNameMap.get(tx.toAccountId || '') || tx.toAccountId || ''}`
-                      : accountNameMap.get(tx.accountId) || tx.accountId
+            <div className="detail-tx-scroll">
+              {selectedAccountDetails.items.length === 0 ? (
+                <p className="helper">此區間沒有交易紀錄。</p>
+              ) : (
+                <div className="tx-list">
+                  {selectedAccountDetails.items.map((tx) => {
+                    const isIncomingTransfer =
+                      tx.type === 'transfer' &&
+                      Boolean(tx.toAccountId && selectedAccountDetails.scopeIds.has(tx.toAccountId)) &&
+                      !selectedAccountDetails.scopeIds.has(tx.accountId)
+                    const amountSign =
+                      tx.type === 'income' || isIncomingTransfer
+                        ? '+'
+                        : tx.type === 'expense' || tx.type === 'transfer'
+                          ? '-'
+                          : ''
+                    const amountClass =
+                      tx.type === 'income' || isIncomingTransfer
+                        ? 'income'
+                        : tx.type === 'transfer'
+                          ? 'transfer'
+                          : 'expense'
+                    const accountLabel =
+                      tx.type === 'transfer'
+                        ? `${accountNameMap.get(tx.accountId) || tx.accountId} → ${accountNameMap.get(tx.toAccountId || '') || tx.toAccountId || ''}`
+                        : accountNameMap.get(tx.accountId) || tx.accountId
 
-                  return (
-                    <div key={tx.id} className="tx-item">
-                      <div className="tx-left">
-                        <div className="tx-title">
-                          <span>{tx.category}</span>
-                          <span className="tx-account-tag">({accountLabel})</span>
-                          {!tx.synced && <span className="badge pending">待同步</span>}
+                    return (
+                      <div key={tx.id} className="tx-item">
+                        <div className="tx-left">
+                          <div className="tx-title">
+                            <span>{tx.category}</span>
+                            <span className="tx-account-tag">({accountLabel})</span>
+                            {!tx.synced && <span className="badge pending">待同步</span>}
+                          </div>
+                          {tx.note && <div className="tx-meta">{tx.note}</div>}
                         </div>
-                        {tx.note && <div className="tx-meta">{tx.note}</div>}
+                        <div className="tx-right">
+                          <span className={`tx-amount ${amountClass}`}>
+                            {amountSign}${tx.amount.toLocaleString()}
+                          </span>
+                          <span className="tx-date-sub">{tx.date}</span>
+                        </div>
                       </div>
-                      <div className="tx-right">
-                        <span className={`tx-amount ${amountClass}`}>
-                          {amountSign}${tx.amount.toLocaleString()}
-                        </span>
-                        <span className="tx-date-sub">{tx.date}</span>
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-            )}
+                    )
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -2491,7 +2515,7 @@ function App() {
             }
           }}
         >
-          <div className="sheet-modal">
+          <div className="sheet-modal detail-sheet-modal">
             <div className="sheet-header">
               <h2 className="card-title">
                 {selectedCategoryDetails.category.name} ({selectedCategoryDetails.items.length})
@@ -2578,7 +2602,7 @@ function App() {
                     setCatDetailPeriodMode('month')
                     if (catDetailPeriodValue.length === 4) {
                       setCatDetailPeriodValue(
-                        `${catDetailPeriodValue}-${getTodayDateString().slice(5, 7)}`,
+                        `${catDetailPeriodValue}-${todayLabelDate.slice(5, 7)}`,
                       )
                     }
                   }}
@@ -2591,42 +2615,50 @@ function App() {
                   style={{ padding: '5px 8px', fontSize: '0.78rem' }}
                   onClick={() => {
                     setCatDetailPeriodMode('year')
-                    setCatDetailPeriodValue(catDetailPeriodValue.slice(0, 4))
                   }}
                 >
                   年
                 </button>
               </div>
-              <div className="cw-month-nav">
-                <button
-                  type="button"
-                  className="btn btn-outline btn-sm"
-                  aria-label="上一區間"
-                  onClick={() =>
-                    setCatDetailPeriodValue((prev) =>
-                      shiftPeriodString(prev, catDetailPeriodMode, -1),
-                    )
-                  }
+              <div className="detail-period-selects">
+                <select
+                  className="detail-period-select"
+                  aria-label="選擇年份"
+                  value={catDetailPeriodValue.slice(0, 4)}
+                  onChange={(e) => {
+                    const nextYear = e.target.value
+                    setCatDetailPeriodValue((prev) => {
+                      const monthPart = prev.slice(5, 7) || todayLabelDate.slice(5, 7)
+                      return `${nextYear}-${monthPart}`
+                    })
+                  }}
                 >
-                  ‹
-                </button>
-                <span className="cw-month-label">
-                  {catDetailPeriodMode === 'year'
-                    ? `${catDetailPeriodValue.slice(0, 4)}年`
-                    : `${catDetailPeriodValue.slice(0, 4)}年 ${Number(catDetailPeriodValue.slice(5, 7))}月`}
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-outline btn-sm"
-                  aria-label="下一區間"
-                  onClick={() =>
-                    setCatDetailPeriodValue((prev) =>
-                      shiftPeriodString(prev, catDetailPeriodMode, 1),
-                    )
-                  }
-                >
-                  ›
-                </button>
+                  {detailYearOptions.map((y) => (
+                    <option key={y} value={y}>
+                      {y}年
+                    </option>
+                  ))}
+                </select>
+                {catDetailPeriodMode === 'month' && (
+                  <select
+                    className="detail-period-select"
+                    aria-label="選擇月份"
+                    value={catDetailPeriodValue.slice(5, 7) || todayLabelDate.slice(5, 7)}
+                    onChange={(e) => {
+                      const nextMonth = e.target.value
+                      setCatDetailPeriodValue((prev) => `${prev.slice(0, 4)}-${nextMonth}`)
+                    }}
+                  >
+                    {Array.from({ length: 12 }, (_, idx) => {
+                      const m = String(idx + 1).padStart(2, '0')
+                      return (
+                        <option key={m} value={m}>
+                          {idx + 1}月
+                        </option>
+                      )
+                    })}
+                  </select>
+                )}
               </div>
             </div>
 
@@ -2634,37 +2666,39 @@ function App() {
               類型：{TX_TYPE_LABELS[selectedCategoryDetails.category.txType]} · 區間合計 $
               {selectedCategoryDetails.totalAmount.toLocaleString()}
             </p>
-            {selectedCategoryDetails.items.length === 0 ? (
-              <p className="helper">此區間沒有交易紀錄。</p>
-            ) : (
-              <div className="tx-list">
-                {selectedCategoryDetails.items.map((tx) => {
-                  const accountLabel =
-                    tx.type === 'transfer'
-                      ? `${accountNameMap.get(tx.accountId) || tx.accountId} → ${accountNameMap.get(tx.toAccountId || '') || tx.toAccountId || ''}`
-                      : accountNameMap.get(tx.accountId) || tx.accountId
-                  return (
-                    <div key={tx.id} className="tx-item">
-                      <div className="tx-left">
-                        <div className="tx-title">
-                          <span>{tx.category}</span>
-                          <span className="tx-account-tag">({accountLabel})</span>
-                          {!tx.synced && <span className="badge pending">待同步</span>}
+            <div className="detail-tx-scroll">
+              {selectedCategoryDetails.items.length === 0 ? (
+                <p className="helper">此區間沒有交易紀錄。</p>
+              ) : (
+                <div className="tx-list">
+                  {selectedCategoryDetails.items.map((tx) => {
+                    const accountLabel =
+                      tx.type === 'transfer'
+                        ? `${accountNameMap.get(tx.accountId) || tx.accountId} → ${accountNameMap.get(tx.toAccountId || '') || tx.toAccountId || ''}`
+                        : accountNameMap.get(tx.accountId) || tx.accountId
+                    return (
+                      <div key={tx.id} className="tx-item">
+                        <div className="tx-left">
+                          <div className="tx-title">
+                            <span>{tx.category}</span>
+                            <span className="tx-account-tag">({accountLabel})</span>
+                            {!tx.synced && <span className="badge pending">待同步</span>}
+                          </div>
+                          {tx.note && <div className="tx-meta">{tx.note}</div>}
                         </div>
-                        {tx.note && <div className="tx-meta">{tx.note}</div>}
+                        <div className="tx-right">
+                          <span className={`tx-amount ${tx.type}`}>
+                            {tx.type === 'expense' ? '-' : tx.type === 'income' ? '+' : '⇄ '}
+                            ${tx.amount.toLocaleString()}
+                          </span>
+                          <span className="tx-date-sub">{tx.date}</span>
+                        </div>
                       </div>
-                      <div className="tx-right">
-                        <span className={`tx-amount ${tx.type}`}>
-                          {tx.type === 'expense' ? '-' : tx.type === 'income' ? '+' : '⇄ '}
-                          ${tx.amount.toLocaleString()}
-                        </span>
-                        <span className="tx-date-sub">{tx.date}</span>
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-            )}
+                    )
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}
