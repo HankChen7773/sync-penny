@@ -307,6 +307,7 @@ function App() {
   const [detailCategoryId, setDetailCategoryId] = useState<string>('')
   const [showAddAccountModal, setShowAddAccountModal] = useState(false)
   const [showAddCategoryModal, setShowAddCategoryModal] = useState(false)
+  const [confirmAction, setConfirmAction] = useState<'signOut' | 'clearCache' | null>(null)
 
   const txDateSet = useMemo(() => {
     const set = new Set<string>()
@@ -1283,13 +1284,25 @@ function App() {
             />
           </div>
 
-          <button type="submit" className="btn btn-primary" disabled={busy}>
-            {busy
-              ? '處理中...'
-              : isAuthValid && isSheetConfigured
-                ? '儲存並同步至 Google Sheet'
-                : '儲存至本機'}
-          </button>
+          <div className="row-2">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={busy}
+              onClick={() => {
+                setAmountInput('')
+                setFeeInput('')
+                setNote('')
+                setDate(getTodayDateString())
+                setNotice(null)
+              }}
+            >
+              取消
+            </button>
+            <button type="submit" className="btn btn-primary" disabled={busy}>
+              {busy ? '處理中...' : '確定'}
+            </button>
+          </div>
         </form>
       )}
 
@@ -1311,11 +1324,18 @@ function App() {
               {isAuthValid && isSheetConfigured && (
                 <button
                   type="button"
-                  className="btn btn-outline btn-sm"
+                  className="icon-btn"
+                  title="重新同步"
+                  aria-label="重新同步"
                   disabled={busy}
                   onClick={() => pullFromSheet(false)}
                 >
-                  {busy ? '同步中...' : '重新同步'}
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                    <path d="M3 3v5h5" />
+                    <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+                    <path d="M16 16h5v5" />
+                  </svg>
                 </button>
               )}
             </div>
@@ -2232,29 +2252,6 @@ function App() {
             <code>drive.file</code> 最小權限，只存取此帳本）。
           </p>
 
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={busy || !config.clientId.trim()}
-              onClick={handleGoogleSignIn}
-            >
-              {busy
-                ? '設定中...'
-                : isAuthValid
-                  ? '重新授權 Google'
-                  : '使用 Google 登入（一鍵完成設定）'}
-            </button>
-            {isAuthValid && (
-              <button type="button" className="btn btn-secondary" onClick={handleGoogleSignOut}>
-                登出
-              </button>
-            )}
-            <button type="button" className="btn btn-outline" onClick={handleClearLocalCache}>
-              清除本機快取
-            </button>
-          </div>
-
           {config.spreadsheetId.trim() && (
             <div className="banner success">
               <span>
@@ -2270,7 +2267,104 @@ function App() {
               </a>
             </div>
           )}
+
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ flex: 1 }}
+              disabled={busy || !config.clientId.trim()}
+              onClick={handleGoogleSignIn}
+            >
+              {busy
+                ? '設定中...'
+                : isAuthValid
+                  ? '重新授權 Google'
+                  : '使用 Google 登入（一鍵完成設定）'}
+            </button>
+            {isAuthValid && (
+              <button
+                type="button"
+                className="icon-btn"
+                title="登出 Google"
+                aria-label="登出 Google"
+                onClick={() => setConfirmAction('signOut')}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                  <polyline points="16 17 21 12 16 7" />
+                  <line x1="21" y1="12" x2="9" y2="12" />
+                </svg>
+              </button>
+            )}
+            <button
+              type="button"
+              className="icon-btn"
+              title="清除本機快取"
+              aria-label="清除本機快取"
+              onClick={() => setConfirmAction('clearCache')}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M3 6h18" />
+                <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+                <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+              </svg>
+            </button>
+          </div>
         </section>
+      )}
+
+      {confirmAction && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setConfirmAction(null)
+          }}
+        >
+          <div className="sheet-modal">
+            <div className="sheet-header">
+              <h2 className="card-title">
+                {confirmAction === 'signOut' ? '確認登出 Google？' : '確認清除本機快取？'}
+              </h2>
+              <button
+                type="button"
+                className="sheet-close-btn"
+                aria-label="關閉"
+                onClick={() => setConfirmAction(null)}
+              >
+                ✕
+              </button>
+            </div>
+            <p className="helper">
+              {confirmAction === 'signOut'
+                ? '登出後將清除目前的 Google 授權工作階段，需重新登入才能同步資料至雲端試算表。'
+                : '將清除瀏覽器本機暫存的未同步紀錄、帳戶、分類與帳本連結設定（Google 雲端試算表內的資料不會被刪除）。'}
+            </p>
+            <div className="row-2">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setConfirmAction(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => {
+                  const action = confirmAction
+                  setConfirmAction(null)
+                  if (action === 'signOut') handleGoogleSignOut()
+                  else handleClearLocalCache()
+                }}
+              >
+                確定{confirmAction === 'signOut' ? '登出' : '清除'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       <nav className="bottom-nav" aria-label="主導覽列">
