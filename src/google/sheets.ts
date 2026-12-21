@@ -1,10 +1,8 @@
 import { createDefaultAccounts, createDefaultCategories } from '../id'
 import {
   type Account,
-  type AccountPolarity,
   type AccountType,
   type CategoryItem,
-  defaultPolarityForAccountType,
   type Transaction,
   type TransactionType,
 } from '../types'
@@ -29,8 +27,7 @@ export const ACCOUNT_HEADERS = [
   'ID',
   '帳戶名稱',
   '上層帳戶',
-  '正負項',
-  '類型',
+  '帳戶類型',
   '期初餘額',
   '幣別',
   '封存',
@@ -277,8 +274,7 @@ export async function syncAccountsToSheet(
       acc.id,
       acc.name,
       acc.parentId || '',
-      acc.polarity === 'liability' ? '負項' : '正項',
-      acc.type,
+      acc.type === 'liability' ? '負債' : '資產',
       acc.initialBalance,
       acc.currency,
       acc.isArchived ? 'TRUE' : 'FALSE',
@@ -286,7 +282,7 @@ export async function syncAccountsToSheet(
     ]),
   ]
 
-  const range = `${accountsSheetName}!A1:I${rows.length}`
+  const range = `${accountsSheetName}!A1:H${rows.length}`
   await parseGoogleResponse(
     await fetch(
       `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
@@ -326,46 +322,46 @@ export async function fetchAccountsFromSheet(
   const rows = data.values ?? []
   if (rows.length === 0) return []
 
-  const validTypes = new Set<AccountType>(['cash', 'bank', 'ewallet', 'credit'])
-  const isPolarityMarker = (val?: string) =>
-    val === '正項' || val === '負項' || val === 'asset' || val === 'liability'
+  const isTypeMarker = (val?: string) =>
+    val === '資產' ||
+    val === '負債' ||
+    val === '正項' ||
+    val === '負項' ||
+    val === 'asset' ||
+    val === 'liability'
+  const parseTypeMarker = (val?: string): AccountType =>
+    val === '負債' || val === '負項' || val === 'liability' ? 'liability' : 'asset'
 
   return rows
     .filter((row) => row.length >= 2 && row[0]?.trim())
     .map((row): Account => {
-      const hasParentCol = isPolarityMarker(row[3])
-      if (hasParentCol) {
-        const rawType = row[4] || 'cash'
-        const type = validTypes.has(rawType as AccountType) ? (rawType as AccountType) : 'cash'
-        const polarity: AccountPolarity =
-          row[3] === '負項' || row[3] === 'liability' ? 'liability' : 'asset'
+      if (isTypeMarker(row[3])) {
+        // 偵測新 8 欄 (col 4 為數字期初餘額) 或舊 9 欄 (col 4 為 cash/bank/credit)
+        const isNineCol = row[4] === 'cash' || row[4] === 'bank' || row[4] === 'ewallet' || row[4] === 'credit'
         return {
           id: row[0].trim(),
           name: row[1]?.trim() || '未命名帳戶',
           parentId: row[2]?.trim() || '',
-          polarity,
-          type,
-          initialBalance: Number(row[5]) || 0,
-          currency: row[6]?.trim() || 'TWD',
-          isArchived: String(row[7]).toUpperCase() === 'TRUE',
-          note: row[8] || '',
+          type: parseTypeMarker(row[3]),
+          initialBalance: Number(isNineCol ? row[5] : row[4]) || 0,
+          currency: (isNineCol ? row[6] : row[5])?.trim() || 'TWD',
+          isArchived: String(isNineCol ? row[7] : row[6]).toUpperCase() === 'TRUE',
+          note: (isNineCol ? row[8] : row[7]) || '',
         }
       }
 
-      const hasPolarityCol = isPolarityMarker(row[2])
-      const rawType = (hasPolarityCol ? row[3] : row[2]) || 'cash'
-      const type = validTypes.has(rawType as AccountType) ? (rawType as AccountType) : 'cash'
-      const polarity: AccountPolarity = hasPolarityCol
-        ? row[2] === '負項' || row[2] === 'liability'
+      const hasPolarityCol = isTypeMarker(row[2])
+      const rawLegacyType = hasPolarityCol ? row[3] : row[2]
+      const type: AccountType = hasPolarityCol
+        ? parseTypeMarker(row[2])
+        : rawLegacyType === 'credit'
           ? 'liability'
           : 'asset'
-        : defaultPolarityForAccountType(type)
 
       return {
         id: row[0].trim(),
         name: row[1]?.trim() || '未命名帳戶',
         parentId: '',
-        polarity,
         type,
         initialBalance: Number(hasPolarityCol ? row[4] : row[3]) || 0,
         currency: (hasPolarityCol ? row[5] : row[4])?.trim() || 'TWD',
@@ -414,6 +410,64 @@ export async function appendTransactionsToSheet(
   )
 
   await parseGoogleResponse(res)
+}
+
+export async function updateTransactionInSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  sheetName: string,
+  tx: Transaction,
+): Promise<boolean> {
+  const idRange = `${sheetName}!A2:A`
+  const res = await fetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(idRange)}`,
+    {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    },
+  )
+  const data = await parseGoogleResponse<{ values?: string[][] }>(res)
+  const rows = data.values ?? []
+  const rowIndex = rows.findIndex((r) => r[0] === tx.id)
+  if (rowIndex === -1) return false
+
+  const rowNumber = rowIndex + 2
+  const updateRange = `${sheetName}!A${rowNumber}:J${rowNumber}`
+  const values = [
+    [
+      tx.id,
+      tx.date,
+      tx.type === 'expense' ? '支出' : tx.type === 'income' ? '收入' : '轉帳',
+      tx.category,
+      tx.amount,
+      tx.accountId,
+      tx.toAccountId || '',
+      tx.note,
+      tx.createdAt,
+      tx.relatedId || '',
+    ],
+  ]
+
+  await parseGoogleResponse(
+    await fetch(
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(updateRange)}?valueInputOption=USER_ENTERED`,
+      {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          range: updateRange,
+          majorDimension: 'ROWS',
+          values,
+        }),
+      },
+    ),
+  )
+
+  return true
 }
 
 export async function fetchTransactionsFromSheet(

@@ -1,9 +1,9 @@
 import { createDefaultAccounts, createDefaultCategories } from './id'
 import {
   type Account,
+  type AccountType,
   type AuthSession,
   type CategoryItem,
-  defaultPolarityForAccountType,
   type SyncConfig,
   type Transaction,
 } from './types'
@@ -53,17 +53,16 @@ export function loadAccounts(): Account[] {
     if (!raw) return createDefaultAccounts()
     const parsed = JSON.parse(raw)
     if (!Array.isArray(parsed) || parsed.length === 0) return createDefaultAccounts()
-    return (parsed as Partial<Account>[]).map((acc) => {
-      const accType = acc.type || 'cash'
-      const polarity =
-        acc.polarity === 'asset' || acc.polarity === 'liability'
-          ? acc.polarity
-          : defaultPolarityForAccountType(accType)
+    return (parsed as Array<Partial<Account> & { polarity?: string }>).map((acc) => {
+      const legacyType = String(acc.type || '')
+      const accType: AccountType =
+        acc.type === 'liability' || acc.polarity === 'liability' || legacyType === 'credit'
+          ? 'liability'
+          : 'asset'
       return {
         id: acc.id || '',
         name: acc.name || '未命名帳戶',
         parentId: acc.parentId || '',
-        polarity,
         type: accType,
         initialBalance: Number(acc.initialBalance) || 0,
         currency: acc.currency || 'TWD',
