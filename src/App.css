@@ -999,8 +999,8 @@ input[type='date'].input {
 }
 
 .cat-tile-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -1008,16 +1008,14 @@ input[type='date'].input {
   border: 1px solid rgba(255, 255, 255, 0.09);
   background: rgba(15, 23, 42, 0.78);
   color: #f8fafc;
-  border-radius: 14px;
-  padding: 10px 8px;
-  display: flex;
-  flex-direction: column;
+  border-radius: 12px;
+  padding: 8px 12px;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 5px;
   cursor: pointer;
-  text-align: center;
-  min-width: 0;
+  flex: 0 0 auto;
   transition: transform 0.1s ease, border-color 0.15s ease;
 }
 
@@ -1035,17 +1033,8 @@ input[type='date'].input {
 }
 
 .cat-tile-name {
-  font-size: 0.84rem;
+  font-size: 0.85rem;
   font-weight: 600;
   color: #f8fafc;
-  width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.cat-tile-meta {
-  font-size: 0.68rem;
-  color: #94a3b8;
-  font-variant-numeric: tabular-nums;
 }

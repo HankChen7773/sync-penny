@@ -156,14 +156,6 @@ function App() {
     () => managedCategories.filter((c) => !c.parentId && !c.isArchived),
     [managedCategories],
   )
-  const categoryUsageCounts = useMemo(() => {
-    const counts = new Map<string, number>()
-    for (const tx of transactions) {
-      const key = `${tx.type}::${tx.category}`
-      counts.set(key, (counts.get(key) ?? 0) + 1)
-    }
-    return counts
-  }, [transactions])
   const activeAccounts = useMemo(() => accounts.filter((a) => !a.isArchived), [accounts])
   const parentAccounts = useMemo(
     () => activeAccounts.filter((a) => !a.parentId),
@@ -1833,27 +1825,22 @@ function App() {
                     ordered.push(cat)
                   }
                 }
-                return ordered.map((cat) => {
-                  const usedCount = categoryUsageCounts.get(`${cat.txType}::${cat.name}`) ?? 0
-                  return (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      className={`cat-tile ${cat.parentId ? 'sub' : ''} ${cat.isArchived ? 'archived' : ''}`}
-                      onClick={() => {
-                        setEditingCatId(null)
-                        setDetailCategoryId(cat.id)
-                      }}
-                    >
-                      <span className="cat-tile-name">
-                        {cat.parentId ? `↳ ${cat.name}` : cat.name}
-                      </span>
-                      <span className="cat-tile-meta">
-                        {cat.isArchived ? '已封存' : `${usedCount} 筆`}
-                      </span>
-                    </button>
-                  )
-                })
+                return ordered.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    className={`cat-tile ${cat.parentId ? 'sub' : ''} ${cat.isArchived ? 'archived' : ''}`}
+                    onClick={() => {
+                      setEditingCatId(null)
+                      setDetailCategoryId(cat.id)
+                    }}
+                  >
+                    <span className="cat-tile-name">
+                      {cat.parentId ? `↳ ${cat.name}` : cat.name}
+                      {cat.isArchived ? ' (封存)' : ''}
+                    </span>
+                  </button>
+                ))
               })()}
             </div>
           </section>
@@ -1880,27 +1867,44 @@ function App() {
                 ✕
               </button>
             </div>
+            <div className="segmented segmented-2">
+              <button
+                type="button"
+                className={accType === 'asset' ? 'active income' : ''}
+                onClick={() => {
+                  setAccType('asset')
+                  setAccParentId('')
+                }}
+              >
+                資產
+              </button>
+              <button
+                type="button"
+                className={accType === 'liability' ? 'active expense' : ''}
+                onClick={() => {
+                  setAccType('liability')
+                  setAccParentId('')
+                }}
+              >
+                負債
+              </button>
+            </div>
             <div className="field">
               <label htmlFor="acc-parent">上層主帳戶（選填，建立子帳戶用）</label>
               <select
                 id="acc-parent"
                 className="select"
                 value={accParentId}
-                onChange={(e) => {
-                  const pid = e.target.value
-                  setAccParentId(pid)
-                  const parent = parentAccounts.find((p) => p.id === pid)
-                  if (parent) {
-                    setAccType(parent.type)
-                  }
-                }}
+                onChange={(e) => setAccParentId(e.target.value)}
               >
                 <option value="">無（建立為主帳戶）</option>
-                {parentAccounts.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}（{ACCOUNT_TYPE_LABELS[p.type]}）
-                  </option>
-                ))}
+                {parentAccounts
+                  .filter((p) => p.type === accType)
+                  .map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
               </select>
             </div>
             <div className="field">
@@ -1915,24 +1919,6 @@ function App() {
                 required
               />
             </div>
-            {accParentId ? (
-              <p className="helper">
-                將自動繼承主帳戶類型（{ACCOUNT_TYPE_LABELS[accType]}）。
-              </p>
-            ) : (
-              <div className="field">
-                <label htmlFor="acc-type">帳戶類型</label>
-                <select
-                  id="acc-type"
-                  className="select"
-                  value={accType}
-                  onChange={(e) => setAccType(e.target.value as AccountType)}
-                >
-                  <option value="asset">資產</option>
-                  <option value="liability">負債</option>
-                </select>
-              </div>
-            )}
             <div className="row-2">
               <div className="field">
                 <label htmlFor="acc-balance">期初餘額</label>
