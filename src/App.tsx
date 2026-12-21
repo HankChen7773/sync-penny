@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
+import { evaluateArithmetic } from './calc'
 import {
   createDefaultAccounts,
   createDefaultCategories,
@@ -74,6 +75,16 @@ function getYesterdayDateString(): string {
   const m = String(d.getMonth() + 1).padStart(2, '0')
   const day = String(d.getDate()).padStart(2, '0')
   return `${y}-${m}-${day}`
+}
+
+function shiftPeriodString(current: string, mode: 'month' | 'year', delta: number): string {
+  if (mode === 'year') {
+    const year = Number(current.slice(0, 4)) || 2026
+    return String(year + delta)
+  }
+  const [yStr, mStr] = current.split('-')
+  const d = new Date(Number(yStr) || 2026, (Number(mStr) || 1) - 1 + delta, 1)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
 }
 
 function App() {
@@ -296,10 +307,20 @@ function App() {
   const [pickerMode, setPickerMode] = useState<'category' | 'account' | 'toAccount' | null>(null)
   const [pickerSearch, setPickerSearch] = useState('')
   const [detailAccountId, setDetailAccountId] = useState<string>('')
+  const [accDetailPeriodMode, setAccDetailPeriodMode] = useState<'month' | 'year'>('month')
+  const [accDetailPeriodValue, setAccDetailPeriodValue] = useState<string>(() =>
+    getTodayDateString().slice(0, 7),
+  )
   const [detailCategoryId, setDetailCategoryId] = useState<string>('')
+  const [catDetailPeriodMode, setCatDetailPeriodMode] = useState<'month' | 'year'>('month')
+  const [catDetailPeriodValue, setCatDetailPeriodValue] = useState<string>(() =>
+    getTodayDateString().slice(0, 7),
+  )
   const [showAddAccountModal, setShowAddAccountModal] = useState(false)
   const [showAddCategoryModal, setShowAddCategoryModal] = useState(false)
   const [showAddTxModal, setShowAddTxModal] = useState(false)
+  const [calcTarget, setCalcTarget] = useState<'add' | 'edit' | null>(null)
+  const [calcExpr, setCalcExpr] = useState('')
   const [confirmAction, setConfirmAction] = useState<'signOut' | 'clearCache' | null>(null)
   const [editingTx, setEditingTx] = useState<Transaction | null>(null)
   const [editTxDate, setEditTxDate] = useState('')
@@ -446,17 +467,36 @@ function App() {
       ? []
       : accounts.filter((a) => a.parentId === target.id).map((a) => a.id)
     const scopeIds = new Set([target.id, ...childIds])
+    const periodPrefix =
+      accDetailPeriodMode === 'year'
+        ? accDetailPeriodValue.slice(0, 4)
+        : accDetailPeriodValue.slice(0, 7)
 
     const items = transactions
       .filter(
         (tx) =>
-          scopeIds.has(tx.accountId) ||
-          (tx.type === 'transfer' && tx.toAccountId && scopeIds.has(tx.toAccountId)),
+          tx.date.startsWith(periodPrefix) &&
+          (scopeIds.has(tx.accountId) ||
+            (tx.type === 'transfer' && tx.toAccountId && scopeIds.has(tx.toAccountId))),
       )
       .sort((a, b) => b.date.localeCompare(a.date))
 
-    return { account: target, scopeIds, items }
-  }, [detailAccountId, accounts, transactions])
+    let periodNet = 0
+    for (const tx of items) {
+      if (tx.type === 'income') {
+        periodNet += tx.amount
+      } else if (tx.type === 'expense') {
+        periodNet -= tx.amount
+      } else if (tx.type === 'transfer') {
+        const fromInScope = scopeIds.has(tx.accountId)
+        const toInScope = Boolean(tx.toAccountId && scopeIds.has(tx.toAccountId))
+        if (fromInScope && !toInScope) periodNet -= tx.amount
+        else if (!fromInScope && toInScope) periodNet += tx.amount
+      }
+    }
+
+    return { account: target, scopeIds, items, periodNet }
+  }, [detailAccountId, accDetailPeriodMode, accDetailPeriodValue, accounts, transactions])
 
   const selectedCategoryDetails = useMemo(() => {
     if (!detailCategoryId) return null
@@ -469,14 +509,23 @@ function App() {
           .filter((c) => c.parentId === target.id && c.txType === target.txType)
           .map((c) => c.name)
     const scopeNames = new Set([target.name, ...childNames])
+    const periodPrefix =
+      catDetailPeriodMode === 'year'
+        ? catDetailPeriodValue.slice(0, 4)
+        : catDetailPeriodValue.slice(0, 7)
 
     const items = transactions
-      .filter((tx) => tx.type === target.txType && scopeNames.has(tx.category))
+      .filter(
+        (tx) =>
+          tx.date.startsWith(periodPrefix) &&
+          tx.type === target.txType &&
+          scopeNames.has(tx.category),
+      )
       .sort((a, b) => b.date.localeCompare(a.date))
 
     const totalAmount = items.reduce((sum, tx) => sum + tx.amount, 0)
     return { category: target, items, totalAmount }
-  }, [detailCategoryId, categoriesList, transactions])
+  }, [detailCategoryId, catDetailPeriodMode, catDetailPeriodValue, categoriesList, transactions])
 
   const accountBalances = useMemo(() => {
     const balances = new Map<string, number>()
@@ -1498,7 +1547,7 @@ function App() {
                   setShowAddAccountModal(true)
                 }}
               >
-                + 新增帳戶
+                +帳戶
               </button>
             </div>
 
@@ -1622,7 +1671,7 @@ function App() {
               className="btn btn-primary btn-sm"
               onClick={() => setShowAddCategoryModal(true)}
             >
-              + 新增分類
+              +分類
             </button>
           </div>
           <p className="helper">點擊任一分類磚塊即可查看明細，並在明細視窗中進行改名或封存。</p>
@@ -1934,8 +1983,75 @@ function App() {
               </div>
             )}
 
+            <div className="cw-month-bar">
+              <div className="segmented segmented-2" style={{ width: '112px' }}>
+                <button
+                  type="button"
+                  className={accDetailPeriodMode === 'month' ? 'active transfer' : ''}
+                  style={{ padding: '5px 8px', fontSize: '0.78rem' }}
+                  onClick={() => {
+                    setAccDetailPeriodMode('month')
+                    if (accDetailPeriodValue.length === 4) {
+                      setAccDetailPeriodValue(
+                        `${accDetailPeriodValue}-${getTodayDateString().slice(5, 7)}`,
+                      )
+                    }
+                  }}
+                >
+                  月
+                </button>
+                <button
+                  type="button"
+                  className={accDetailPeriodMode === 'year' ? 'active transfer' : ''}
+                  style={{ padding: '5px 8px', fontSize: '0.78rem' }}
+                  onClick={() => {
+                    setAccDetailPeriodMode('year')
+                    setAccDetailPeriodValue(accDetailPeriodValue.slice(0, 4))
+                  }}
+                >
+                  年
+                </button>
+              </div>
+              <div className="cw-month-nav">
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  aria-label="上一區間"
+                  onClick={() =>
+                    setAccDetailPeriodValue((prev) =>
+                      shiftPeriodString(prev, accDetailPeriodMode, -1),
+                    )
+                  }
+                >
+                  ‹
+                </button>
+                <span className="cw-month-label">
+                  {accDetailPeriodMode === 'year'
+                    ? `${accDetailPeriodValue.slice(0, 4)}年`
+                    : `${accDetailPeriodValue.slice(0, 4)}年 ${Number(accDetailPeriodValue.slice(5, 7))}月`}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  aria-label="下一區間"
+                  onClick={() =>
+                    setAccDetailPeriodValue((prev) =>
+                      shiftPeriodString(prev, accDetailPeriodMode, 1),
+                    )
+                  }
+                >
+                  ›
+                </button>
+              </div>
+            </div>
+
+            <p className="helper">
+              區間合計：{selectedAccountDetails.periodNet < 0 ? '-' : ''}$
+              {Math.abs(selectedAccountDetails.periodNet).toLocaleString()}
+            </p>
+
             {selectedAccountDetails.items.length === 0 ? (
-              <p className="helper">此帳戶目前還沒有任何交易紀錄。</p>
+              <p className="helper">此區間沒有交易紀錄。</p>
             ) : (
               <div className="tx-list">
                 {selectedAccountDetails.items.map((tx) => {
@@ -2074,12 +2190,74 @@ function App() {
               </div>
             )}
 
+            <div className="cw-month-bar">
+              <div className="segmented segmented-2" style={{ width: '112px' }}>
+                <button
+                  type="button"
+                  className={catDetailPeriodMode === 'month' ? 'active transfer' : ''}
+                  style={{ padding: '5px 8px', fontSize: '0.78rem' }}
+                  onClick={() => {
+                    setCatDetailPeriodMode('month')
+                    if (catDetailPeriodValue.length === 4) {
+                      setCatDetailPeriodValue(
+                        `${catDetailPeriodValue}-${getTodayDateString().slice(5, 7)}`,
+                      )
+                    }
+                  }}
+                >
+                  月
+                </button>
+                <button
+                  type="button"
+                  className={catDetailPeriodMode === 'year' ? 'active transfer' : ''}
+                  style={{ padding: '5px 8px', fontSize: '0.78rem' }}
+                  onClick={() => {
+                    setCatDetailPeriodMode('year')
+                    setCatDetailPeriodValue(catDetailPeriodValue.slice(0, 4))
+                  }}
+                >
+                  年
+                </button>
+              </div>
+              <div className="cw-month-nav">
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  aria-label="上一區間"
+                  onClick={() =>
+                    setCatDetailPeriodValue((prev) =>
+                      shiftPeriodString(prev, catDetailPeriodMode, -1),
+                    )
+                  }
+                >
+                  ‹
+                </button>
+                <span className="cw-month-label">
+                  {catDetailPeriodMode === 'year'
+                    ? `${catDetailPeriodValue.slice(0, 4)}年`
+                    : `${catDetailPeriodValue.slice(0, 4)}年 ${Number(catDetailPeriodValue.slice(5, 7))}月`}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  aria-label="下一區間"
+                  onClick={() =>
+                    setCatDetailPeriodValue((prev) =>
+                      shiftPeriodString(prev, catDetailPeriodMode, 1),
+                    )
+                  }
+                >
+                  ›
+                </button>
+              </div>
+            </div>
+
             <p className="helper">
-              類型：{TX_TYPE_LABELS[selectedCategoryDetails.category.txType]} · 合計金額 $
+              類型：{TX_TYPE_LABELS[selectedCategoryDetails.category.txType]} · 區間合計 $
               {selectedCategoryDetails.totalAmount.toLocaleString()}
             </p>
             {selectedCategoryDetails.items.length === 0 ? (
-              <p className="helper">此分類目前還沒有任何交易紀錄。</p>
+              <p className="helper">此區間沒有交易紀錄。</p>
             ) : (
               <div className="tx-list">
                 {selectedCategoryDetails.items.map((tx) => {
@@ -2140,12 +2318,14 @@ function App() {
                 <input
                   id="edit-tx-amount"
                   className="input"
-                  type="number"
-                  inputMode="decimal"
-                  min="1"
-                  step="any"
+                  type="text"
+                  readOnly
+                  placeholder="點擊開啟計算機"
                   value={editTxAmount}
-                  onChange={(e) => setEditTxAmount(e.target.value)}
+                  onClick={() => {
+                    setCalcExpr(editTxAmount || '')
+                    setCalcTarget('edit')
+                  }}
                   required
                 />
               </div>
@@ -2311,22 +2491,21 @@ function App() {
               </button>
             </div>
 
-            <div className="amount-stage">
-              <div className="amount-row">
-                <span className="amount-currency">NT$</span>
-                <input
-                  id="amount"
-                  className="amount-display-input"
-                  type="number"
-                  inputMode="decimal"
-                  min="1"
-                  step="any"
-                  placeholder="0"
-                  value={amountInput}
-                  onChange={(e) => setAmountInput(e.target.value)}
-                  required
-                />
-              </div>
+            <div className="field">
+              <label htmlFor="amount">金額 (NT$)</label>
+              <input
+                id="amount"
+                className="input"
+                type="text"
+                readOnly
+                placeholder="點擊輸入金額（支援加減乘除）"
+                value={amountInput}
+                onClick={() => {
+                  setCalcExpr(amountInput || '')
+                  setCalcTarget('add')
+                }}
+                required
+              />
             </div>
 
             {txType !== 'transfer' && (
@@ -2463,6 +2642,91 @@ function App() {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {calcTarget && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          style={{ zIndex: 60 }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setCalcTarget(null)
+          }}
+        >
+          <div className="sheet-modal">
+            <div className="sheet-header">
+              <h2 className="card-title">計算機輸入金額</h2>
+              <button
+                type="button"
+                className="sheet-close-btn"
+                aria-label="關閉"
+                onClick={() => setCalcTarget(null)}
+              >
+                ✕
+              </button>
+            </div>
+            <div className="calc-display">{calcExpr || '0'}</div>
+            <div className="calc-grid">
+              {[
+                'C', '÷', '×', '⌫',
+                '7', '8', '9', '-',
+                '4', '5', '6', '+',
+                '1', '2', '3', '=',
+                '0', '00', '.', '確定',
+              ].map((key) => {
+                const isOp = key === '÷' || key === '×' || key === '-' || key === '+' || key === '='
+                const isClear = key === 'C' || key === '⌫'
+                const isConfirm = key === '確定'
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    className={`calc-key ${isOp ? 'op' : ''} ${isClear ? 'clear' : ''} ${isConfirm ? 'confirm' : ''}`}
+                    onClick={() => {
+                      if (key === 'C') {
+                        setCalcExpr('')
+                        return
+                      }
+                      if (key === '⌫') {
+                        setCalcExpr((prev) => prev.slice(0, -1))
+                        return
+                      }
+                      if (key === '=') {
+                        const res = evaluateArithmetic(calcExpr)
+                        if (res !== null) setCalcExpr(String(res))
+                        return
+                      }
+                      if (key === '確定') {
+                        const res = evaluateArithmetic(calcExpr || '0')
+                        if (res === null || res <= 0) {
+                          setNotice({ kind: 'error', text: '請輸入有效且大於 0 的算式或金額' })
+                          return
+                        }
+                        const valStr = String(res)
+                        if (calcTarget === 'add') setAmountInput(valStr)
+                        else setEditTxAmount(valStr)
+                        setCalcTarget(null)
+                        return
+                      }
+                      setCalcExpr((prev) => {
+                        const operators = new Set(['+', '-', '×', '÷'])
+                        if (operators.has(key)) {
+                          if (!prev) return prev
+                          const last = prev[prev.length - 1]
+                          if (operators.has(last)) return prev.slice(0, -1) + key
+                        }
+                        return prev + key
+                      })
+                    }}
+                  >
+                    {key}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
         </div>
       )}
 
