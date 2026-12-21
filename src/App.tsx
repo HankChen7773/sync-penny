@@ -1224,6 +1224,15 @@ function App() {
             <span className="brand-dot" aria-hidden="true" />
             SyncPenny
           </h1>
+          <span className="brand-sub">
+            {tab === 'list'
+              ? `交易明細 (${transactions.length})`
+              : tab === 'accounts'
+                ? `${ACCOUNT_TYPE_LABELS[accViewType]}帳戶 (${accounts.filter((acc) => acc.type === accViewType).length})`
+                : tab === 'categories'
+                  ? `${TX_TYPE_LABELS[catManageType]}分類 (${managedCategories.length})`
+                  : 'Google 帳戶設定'}
+          </span>
         </div>
         <span className={`status-pill ${isAuthValid && isSheetConfigured ? 'connected' : 'disconnected'}`}>
           {isAuthValid && isSheetConfigured
@@ -1258,39 +1267,6 @@ function App() {
 
       {tab === 'list' && (
         <section className="card">
-          <div className="section-header">
-            <h2 className="card-title">交易明細 ({transactions.length})</h2>
-            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-              {pendingTransactions.length > 0 && (
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  disabled={busy}
-                  onClick={() => syncPendingToGoogle()}
-                >
-                  同步 ({pendingTransactions.length})
-                </button>
-              )}
-              {isAuthValid && isSheetConfigured && (
-                <button
-                  type="button"
-                  className="icon-btn"
-                  title="重新同步"
-                  aria-label="重新同步"
-                  disabled={busy}
-                  onClick={() => pullFromSheet(false)}
-                >
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-                    <path d="M3 3v5h5" />
-                    <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
-                    <path d="M16 16h5v5" />
-                  </svg>
-                </button>
-              )}
-            </div>
-          </div>
-
           <div className="cw-month-bar">
             <div className="cw-month-nav">
               <button
@@ -1336,6 +1312,33 @@ function App() {
                   <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />
                 </svg>
               </button>
+              {pendingTransactions.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={busy}
+                  onClick={() => syncPendingToGoogle()}
+                >
+                  同步 ({pendingTransactions.length})
+                </button>
+              )}
+              {isAuthValid && isSheetConfigured && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title="重新同步"
+                  aria-label="重新同步"
+                  disabled={busy}
+                  onClick={() => pullFromSheet(false)}
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                    <path d="M3 3v5h5" />
+                    <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+                    <path d="M16 16h5v5" />
+                  </svg>
+                </button>
+              )}
             </div>
           </div>
 
@@ -1469,11 +1472,23 @@ function App() {
           </section>
 
           <section className="card">
-            <div className="section-header">
-              <h2 className="card-title">
-                {ACCOUNT_TYPE_LABELS[accViewType]}帳戶 (
-                {accounts.filter((acc) => acc.type === accViewType).length})
-              </h2>
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+              <div className="segmented segmented-2" style={{ flex: 1 }}>
+                <button
+                  type="button"
+                  className={accViewType === 'asset' ? 'active income' : ''}
+                  onClick={() => setAccViewType('asset')}
+                >
+                  資產
+                </button>
+                <button
+                  type="button"
+                  className={accViewType === 'liability' ? 'active expense' : ''}
+                  onClick={() => setAccViewType('liability')}
+                >
+                  負債
+                </button>
+              </div>
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
@@ -1484,23 +1499,6 @@ function App() {
                 }}
               >
                 + 新增帳戶
-              </button>
-            </div>
-
-            <div className="segmented segmented-2">
-              <button
-                type="button"
-                className={accViewType === 'asset' ? 'active income' : ''}
-                onClick={() => setAccViewType('asset')}
-              >
-                資產
-              </button>
-              <button
-                type="button"
-                className={accViewType === 'liability' ? 'active expense' : ''}
-                onClick={() => setAccViewType('liability')}
-              >
-                負債
               </button>
             </div>
 
@@ -1594,40 +1592,37 @@ function App() {
 
       {tab === 'categories' && (
         <section className="card">
-          <div className="section-header">
-            <h2 className="card-title">
-              {TX_TYPE_LABELS[catManageType]}分類 ({managedCategories.length})
-            </h2>
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+            <div className="segmented segmented-2" style={{ flex: 1 }}>
+              <button
+                type="button"
+                className={catManageType === 'expense' ? 'active expense' : ''}
+                onClick={() => {
+                  setCatManageType('expense')
+                  setNewCatParentId('')
+                  setEditingCatId(null)
+                }}
+              >
+                支出
+              </button>
+              <button
+                type="button"
+                className={catManageType === 'income' ? 'active income' : ''}
+                onClick={() => {
+                  setCatManageType('income')
+                  setNewCatParentId('')
+                  setEditingCatId(null)
+                }}
+              >
+                收入
+              </button>
+            </div>
             <button
               type="button"
               className="btn btn-primary btn-sm"
               onClick={() => setShowAddCategoryModal(true)}
             >
               + 新增分類
-            </button>
-          </div>
-          <div className="segmented segmented-2">
-            <button
-              type="button"
-              className={catManageType === 'expense' ? 'active expense' : ''}
-              onClick={() => {
-                setCatManageType('expense')
-                setNewCatParentId('')
-                setEditingCatId(null)
-              }}
-            >
-              支出
-            </button>
-            <button
-              type="button"
-              className={catManageType === 'income' ? 'active income' : ''}
-              onClick={() => {
-                setCatManageType('income')
-                setNewCatParentId('')
-                setEditingCatId(null)
-              }}
-            >
-              收入
             </button>
           </div>
           <p className="helper">點擊任一分類磚塊即可查看明細，並在明細視窗中進行改名或封存。</p>
