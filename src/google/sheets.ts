@@ -1,10 +1,9 @@
+import { createDefaultAccounts, createDefaultCategories } from '../id'
 import {
   type Account,
   type AccountPolarity,
   type AccountType,
   type CategoryItem,
-  DEFAULT_ACCOUNTS,
-  DEFAULT_CATEGORIES,
   defaultPolarityForAccountType,
   type Transaction,
   type TransactionType,
@@ -97,6 +96,8 @@ export async function findOrCreateSyncPennySpreadsheet(
   accountsSheetName: string
   categoriesSheetName: string
   created: boolean
+  accounts?: Account[]
+  categories?: CategoryItem[]
 }> {
   const existing = await findExistingSyncPennySpreadsheet(accessToken, title)
   if (existing) {
@@ -129,12 +130,16 @@ export async function createSyncPennySpreadsheet(
   sheetName = 'Transactions',
   accountsSheetName = 'Accounts',
   categoriesSheetName = 'Categories',
+  initialAccounts: Account[] = createDefaultAccounts(),
+  initialCategories: CategoryItem[] = createDefaultCategories(),
 ): Promise<{
   spreadsheetId: string
   spreadsheetTitle: string
   sheetName: string
   accountsSheetName: string
   categoriesSheetName: string
+  accounts: Account[]
+  categories: CategoryItem[]
 }> {
   const res = await fetch(SHEETS_API_BASE, {
     method: 'POST',
@@ -158,12 +163,17 @@ export async function createSyncPennySpreadsheet(
   }>(res)
 
   await writeHeaderRow(accessToken, created.spreadsheetId, sheetName, SHEET_HEADERS)
-  await syncAccountsToSheet(accessToken, created.spreadsheetId, accountsSheetName, DEFAULT_ACCOUNTS)
+  await syncAccountsToSheet(
+    accessToken,
+    created.spreadsheetId,
+    accountsSheetName,
+    initialAccounts,
+  )
   await syncCategoriesToSheet(
     accessToken,
     created.spreadsheetId,
     categoriesSheetName,
-    DEFAULT_CATEGORIES,
+    initialCategories,
   )
 
   return {
@@ -172,6 +182,8 @@ export async function createSyncPennySpreadsheet(
     sheetName,
     accountsSheetName,
     categoriesSheetName,
+    accounts: initialAccounts,
+    categories: initialCategories,
   }
 }
 
@@ -439,7 +451,7 @@ export async function fetchTransactionsFromSheet(
         type,
         category: row[3] || '其他',
         amount: Number(row[4]) || 0,
-        accountId: row[5] || DEFAULT_ACCOUNTS[0].id,
+        accountId: row[5] || '',
         toAccountId: hasNineOrMoreCols ? row[6] || '' : '',
         note: hasNineOrMoreCols ? row[7] || '' : row[6] || '',
         createdAt: hasNineOrMoreCols ? row[8] || '' : row[7] || '',

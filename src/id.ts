@@ -1,4 +1,10 @@
-import type { TransactionType } from './types'
+import {
+  type Account,
+  type CategoryItem,
+  EXPENSE_CATEGORIES,
+  INCOME_CATEGORIES,
+  type TransactionType,
+} from './types'
 
 const SESSION_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 
@@ -36,4 +42,40 @@ export function generateAccountId(): string {
 export function generateCategoryId(txType: TransactionType): string {
   const code = txType === 'income' ? 'INC' : 'EXP'
   return `CAT-${code}-${session_id}-${nextSeq()}`
+}
+
+export function createDefaultAccounts(): Account[] {
+  return [
+    {
+      id: generateAccountId(),
+      name: '現金錢包',
+      polarity: 'asset',
+      type: 'cash',
+      initialBalance: 0,
+      currency: 'TWD',
+      isArchived: false,
+      note: '',
+    },
+  ]
+}
+
+export function createDefaultCategories(): CategoryItem[] {
+  return [
+    ...EXPENSE_CATEGORIES.map((name, idx) => ({
+      id: generateCategoryId('expense'),
+      name,
+      parentId: '',
+      txType: 'expense' as const,
+      isArchived: false,
+      sortOrder: idx + 1,
+    })),
+    ...INCOME_CATEGORIES.map((name, idx) => ({
+      id: generateCategoryId('income'),
+      name,
+      parentId: '',
+      txType: 'income' as const,
+      isArchived: false,
+      sortOrder: idx + 1,
+    })),
+  ]
 }

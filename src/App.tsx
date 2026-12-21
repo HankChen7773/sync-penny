@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
 import {
+  createDefaultAccounts,
+  createDefaultCategories,
   generateAccountId,
   generateCategoryId,
   generateTransactionId,
@@ -23,6 +25,7 @@ import {
   syncCategoriesToSheet,
 } from './google/sheets'
 import {
+  clearAllLocalData,
   clearAuthSession,
   hasGoogleAuthHistory,
   loadAccounts,
@@ -44,8 +47,6 @@ import {
   type AccountPolarity,
   type AccountType,
   type CategoryItem,
-  DEFAULT_ACCOUNTS,
-  DEFAULT_CATEGORIES,
   defaultPolarityForAccountType,
   type SyncConfig,
   type Transaction,
@@ -92,21 +93,16 @@ function App() {
   // Transaction form state
   const [txType, setTxType] = useState<TransactionType>('expense')
   const [amountInput, setAmountInput] = useState('')
-  const [category, setCategory] = useState<string>(() => {
-    const loaded = loadCategories()
-    return (
-      loaded.find((c) => c.txType === 'expense' && !c.isArchived)?.name ||
-      DEFAULT_CATEGORIES[0].name
-    )
-  })
+  const [category, setCategory] = useState<string>(
+    () => categoriesList.find((c) => c.txType === 'expense' && !c.isArchived)?.name || '餐飲',
+  )
   const [date, setDate] = useState<string>(getTodayDateString())
-  const [accountId, setAccountId] = useState<string>(() => {
-    const loaded = loadAccounts()
-    return loaded.find((a) => !a.isArchived)?.id || DEFAULT_ACCOUNTS[0].id
-  })
+  const [accountId, setAccountId] = useState<string>(
+    () => accounts.find((a) => !a.isArchived)?.id || accounts[0]?.id || '',
+  )
   const [toAccountId, setToAccountId] = useState<string>(() => {
-    const loaded = loadAccounts().filter((a) => !a.isArchived)
-    return loaded[1]?.id || loaded[0]?.id || DEFAULT_ACCOUNTS[0].id
+    const active = accounts.filter((a) => !a.isArchived)
+    return active[1]?.id || active[0]?.id || ''
   })
   const [feeInput, setFeeInput] = useState('')
   const [note, setNote] = useState('')
@@ -508,31 +504,23 @@ function App() {
         config.categoriesSheetName || 'Categories',
       )
 
-      if (!config.spreadsheetId.trim()) {
-        updateConfig({
-          spreadsheetId: sheet.spreadsheetId,
-          spreadsheetTitle: sheet.spreadsheetTitle,
-          sheetName: sheet.sheetName,
-          accountsSheetName: sheet.accountsSheetName,
-          categoriesSheetName: sheet.categoriesSheetName,
-        })
-      }
+      updateConfig({
+        spreadsheetId: sheet.spreadsheetId,
+        spreadsheetTitle: sheet.spreadsheetTitle,
+        sheetName: sheet.sheetName,
+        accountsSheetName: sheet.accountsSheetName,
+        categoriesSheetName: sheet.categoriesSheetName,
+      })
 
       if (sheet.created) {
-        await Promise.all([
-          syncAccountsToSheet(
-            session.accessToken,
-            sheet.spreadsheetId,
-            sheet.accountsSheetName,
-            accounts,
-          ),
-          syncCategoriesToSheet(
-            session.accessToken,
-            sheet.spreadsheetId,
-            sheet.categoriesSheetName,
-            categoriesList,
-          ),
-        ])
+        const freshAccounts = sheet.accounts ?? createDefaultAccounts()
+        const freshCategories = sheet.categories ?? createDefaultCategories()
+        updateTransactions([])
+        updateAccounts(freshAccounts)
+        updateCategories(freshCategories)
+        setAccountId(freshAccounts[0]?.id || '')
+        setToAccountId(freshAccounts[0]?.id || '')
+        setCategory(freshCategories.find((c) => c.txType === 'expense')?.name || '')
         setNotice({
           kind: 'success',
           text: `已登入 Google 並自動建立專屬試算表「${sheet.spreadsheetTitle}」，設定完成！`,
@@ -593,6 +581,27 @@ function App() {
     setGoogleAuthHistory(false)
     setAuthSession(null)
     setNotice({ kind: 'info', text: '已清除本次登入工作階段' })
+  }
+
+  const handleClearLocalCache = () => {
+    if (authSession?.accessToken) {
+      revokeGoogleAccessToken(authSession.accessToken)
+    }
+    clearAllLocalData()
+    const freshAccounts = createDefaultAccounts()
+    const freshCategories = createDefaultCategories()
+    setAuthSession(null)
+    setTransactions([])
+    setAccounts(freshAccounts)
+    setCategoriesList(freshCategories)
+    setConfig(loadSyncConfig())
+    setAccountId(freshAccounts[0]?.id || '')
+    setToAccountId(freshAccounts[0]?.id || '')
+    setCategory(freshCategories.find((c) => c.txType === 'expense')?.name || '')
+    setNotice({
+      kind: 'info',
+      text: '已清除本機快取並重設為初始狀態，請重新點擊 Google 登入以建立或連結帳本。',
+    })
   }
 
   const syncPendingToGoogle = async (targetList?: Transaction[]) => {
@@ -716,7 +725,7 @@ function App() {
       return
     }
 
-    const sourceAccountId = accountId || activeAccounts[0]?.id || DEFAULT_ACCOUNTS[0].id
+    const sourceAccountId = accountId || activeAccounts[0]?.id || accounts[0]?.id || ''
     let parsedFee = 0
     if (txType === 'transfer') {
       if (!toAccountId) {
@@ -2241,6 +2250,9 @@ function App() {
                 登出
               </button>
             )}
+            <button type="button" className="btn btn-outline" onClick={handleClearLocalCache}>
+              清除本機快取
+            </button>
           </div>
 
           {config.spreadsheetId.trim() && (

@@ -1,9 +1,8 @@
+import { createDefaultAccounts, createDefaultCategories } from './id'
 import {
   type Account,
   type AuthSession,
   type CategoryItem,
-  DEFAULT_ACCOUNTS,
-  DEFAULT_CATEGORIES,
   defaultPolarityForAccountType,
   type SyncConfig,
   type Transaction,
@@ -32,7 +31,7 @@ export function loadTransactions(): Transaction[] {
         tx.type === 'income' ? 'income' : tx.type === 'transfer' ? 'transfer' : 'expense',
       category: tx.category || '其他',
       amount: Number(tx.amount) || 0,
-      accountId: tx.accountId || DEFAULT_ACCOUNTS[0].id,
+      accountId: tx.accountId || '',
       toAccountId: tx.toAccountId || '',
       note: tx.note || '',
       createdAt: tx.createdAt || '',
@@ -51,9 +50,9 @@ export function saveTransactions(transactions: Transaction[]): void {
 export function loadAccounts(): Account[] {
   try {
     const raw = localStorage.getItem(ACCOUNTS_STORAGE_KEY)
-    if (!raw) return DEFAULT_ACCOUNTS
+    if (!raw) return createDefaultAccounts()
     const parsed = JSON.parse(raw)
-    if (!Array.isArray(parsed) || parsed.length === 0) return DEFAULT_ACCOUNTS
+    if (!Array.isArray(parsed) || parsed.length === 0) return createDefaultAccounts()
     return (parsed as Partial<Account>[]).map((acc) => {
       const accType = acc.type || 'cash'
       const polarity =
@@ -61,7 +60,7 @@ export function loadAccounts(): Account[] {
           ? acc.polarity
           : defaultPolarityForAccountType(accType)
       return {
-        id: acc.id || `ACC-${Date.now()}`,
+        id: acc.id || '',
         name: acc.name || '未命名帳戶',
         parentId: acc.parentId || '',
         polarity,
@@ -73,7 +72,7 @@ export function loadAccounts(): Account[] {
       }
     })
   } catch {
-    return DEFAULT_ACCOUNTS
+    return createDefaultAccounts()
   }
 }
 
@@ -84,11 +83,11 @@ export function saveAccounts(accounts: Account[]): void {
 export function loadCategories(): CategoryItem[] {
   try {
     const raw = localStorage.getItem(CATEGORIES_STORAGE_KEY)
-    if (!raw) return DEFAULT_CATEGORIES
+    if (!raw) return createDefaultCategories()
     const parsed = JSON.parse(raw)
-    if (!Array.isArray(parsed) || parsed.length === 0) return DEFAULT_CATEGORIES
+    if (!Array.isArray(parsed) || parsed.length === 0) return createDefaultCategories()
     return (parsed as Partial<CategoryItem>[]).map((cat, idx) => ({
-      id: cat.id || `CAT-${Date.now()}-${idx}`,
+      id: cat.id || '',
       name: cat.name || '未命名分類',
       parentId: cat.parentId || '',
       txType:
@@ -101,7 +100,7 @@ export function loadCategories(): CategoryItem[] {
       sortOrder: Number(cat.sortOrder) || idx + 1,
     }))
   } catch {
-    return DEFAULT_CATEGORIES
+    return createDefaultCategories()
   }
 }
 
@@ -180,4 +179,13 @@ export function setGoogleAuthHistory(value: boolean): void {
   } else {
     localStorage.removeItem(AUTH_HISTORY_STORAGE_KEY)
   }
+}
+
+export function clearAllLocalData(): void {
+  localStorage.removeItem(TX_STORAGE_KEY)
+  localStorage.removeItem(ACCOUNTS_STORAGE_KEY)
+  localStorage.removeItem(CATEGORIES_STORAGE_KEY)
+  localStorage.removeItem(CONFIG_STORAGE_KEY)
+  localStorage.removeItem(AUTH_SESSION_STORAGE_KEY)
+  localStorage.removeItem(AUTH_HISTORY_STORAGE_KEY)
 }
