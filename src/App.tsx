@@ -6,6 +6,7 @@ import {
   createDefaultCategories,
   generateAccountId,
   generateCategoryId,
+  generateRecurringId,
   generateTransactionId,
   type TxIdKind,
 } from './id'
@@ -19,11 +20,13 @@ import {
   appendTransactionsToSheet,
   fetchAccountsFromSheet,
   fetchCategoriesFromSheet,
+  fetchRecurringFromSheet,
   fetchTransactionsFromSheet,
   findOrCreateSyncPennySpreadsheet,
   renameCategoryInTransactionsSheet,
   syncAccountsToSheet,
   syncCategoriesToSheet,
+  syncRecurringToSheet,
   updateTransactionInSheet,
 } from './google/sheets'
 import {
@@ -33,11 +36,13 @@ import {
   loadAccounts,
   loadAuthSession,
   loadCategories,
+  loadRecurringRules,
   loadSyncConfig,
   loadTransactions,
   saveAccounts,
   saveAuthSession,
   saveCategories,
+  saveRecurringRules,
   saveSyncConfig,
   saveTransactions,
   setGoogleAuthHistory,
@@ -47,6 +52,7 @@ import {
   type Account,
   type AccountType,
   type CategoryItem,
+  type RecurringRule,
   type SyncConfig,
   type Transaction,
   type TransactionType,
@@ -87,11 +93,21 @@ function shiftPeriodString(current: string, mode: 'month' | 'year', delta: numbe
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
 }
 
+function getScheduledDateForMonth(monthStr: string, dayOfMonth: number): string {
+  const [yStr, mStr] = monthStr.split('-')
+  const year = Number(yStr) || 2026
+  const month = Number(mStr) || 1
+  const maxDay = new Date(year, month, 0).getDate()
+  const clampedDay = Math.min(Math.max(1, Math.floor(dayOfMonth)), maxDay)
+  return `${year}-${String(month).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`
+}
+
 function App() {
   const [tab, setTab] = useState<Tab>('list')
   const [transactions, setTransactions] = useState<Transaction[]>(() => loadTransactions())
   const [accounts, setAccounts] = useState<Account[]>(() => loadAccounts())
   const [categoriesList, setCategoriesList] = useState<CategoryItem[]>(() => loadCategories())
+  const [recurringRules, setRecurringRules] = useState<RecurringRule[]>(() => loadRecurringRules())
   const [config, setConfig] = useState<SyncConfig>(() => loadSyncConfig())
   const [authSession, setAuthSession] = useState<AuthSession | null>(() => loadAuthSession())
   const [busy, setBusy] = useState(false)
@@ -319,6 +335,24 @@ function App() {
   const [showAddAccountModal, setShowAddAccountModal] = useState(false)
   const [showAddCategoryModal, setShowAddCategoryModal] = useState(false)
   const [showAddTxModal, setShowAddTxModal] = useState(false)
+  const [showRecurringModal, setShowRecurringModal] = useState(false)
+  const [showAddRecurringForm, setShowAddRecurringForm] = useState(false)
+  const [recTxType, setRecTxType] = useState<TransactionType>('expense')
+  const [recCategory, setRecCategory] = useState<string>(
+    () => categoriesList.find((c) => c.txType === 'expense' && !c.isArchived)?.name || '餐飲',
+  )
+  const [recAmount, setRecAmount] = useState('')
+  const [recAccountId, setRecAccountId] = useState<string>(
+    () => accounts.find((a) => !a.isArchived)?.id || accounts[0]?.id || '',
+  )
+  const [recToAccountId, setRecToAccountId] = useState<string>(() => {
+    const active = accounts.filter((a) => !a.isArchived)
+    return active[1]?.id || active[0]?.id || ''
+  })
+  const [recDayOfMonth, setRecDayOfMonth] = useState('1')
+  const [recNote, setRecNote] = useState('')
+  const recurringCheckInFlightRef = useRef(false)
+  const startupRecurringDoneRef = useRef(false)
   const [calcTarget, setCalcTarget] = useState<'add' | 'edit' | null>(null)
   const [calcExpr, setCalcExpr] = useState('')
   const [confirmAction, setConfirmAction] = useState<'signOut' | 'clearCache' | null>(null)
@@ -581,6 +615,118 @@ function App() {
     saveCategories(next)
   }
 
+  const updateRecurringRules = (next: RecurringRule[]) => {
+    setRecurringRules(next)
+    saveRecurringRules(next)
+  }
+
+  const processDueRecurringRules = async (
+    rulesList: RecurringRule[],
+    txList: Transaction[],
+    session: AuthSession | null,
+    sheetId: string,
+    txSheetName: string,
+    recSheetName: string,
+  ): Promise<{
+    postedCount: number
+    updatedTransactions: Transaction[]
+    updatedRules: RecurringRule[]
+  }> => {
+    if (recurringCheckInFlightRef.current) {
+      return { postedCount: 0, updatedTransactions: txList, updatedRules: rulesList }
+    }
+    recurringCheckInFlightRef.current = true
+    try {
+      const todayStr = getTodayDateString()
+      const currentMonth = todayStr.slice(0, 7)
+      const nowIso = new Date().toISOString()
+
+      const newTxs: Transaction[] = []
+      const updatedRuleIds = new Set<string>()
+
+      for (const rule of rulesList) {
+        if (!rule.isActive) continue
+        if (rule.amount <= 0 || !rule.accountId) continue
+        if (rule.txType === 'transfer' && (!rule.toAccountId || rule.toAccountId === rule.accountId)) {
+          continue
+        }
+        if (rule.lastPostedMonth === currentMonth) continue
+
+        const scheduledDate = getScheduledDateForMonth(currentMonth, rule.dayOfMonth)
+        if (scheduledDate > todayStr) continue
+
+        const alreadyPosted =
+          txList.some((tx) => tx.relatedId === rule.id && tx.date.startsWith(currentMonth)) ||
+          newTxs.some((tx) => tx.relatedId === rule.id && tx.date.startsWith(currentMonth))
+        if (alreadyPosted) {
+          updatedRuleIds.add(rule.id)
+          continue
+        }
+
+        const txKind: TxIdKind =
+          rule.txType === 'income' ? 'INC' : rule.txType === 'transfer' ? 'TRF' : 'EXP'
+        newTxs.push({
+          id: generateTransactionId(scheduledDate, txKind),
+          date: scheduledDate,
+          type: rule.txType,
+          category: rule.txType === 'transfer' ? '轉帳' : rule.category,
+          amount: rule.amount,
+          accountId: rule.accountId,
+          toAccountId: rule.txType === 'transfer' ? rule.toAccountId || '' : '',
+          note: rule.note ? `[固定] ${rule.note}` : '[固定收支]',
+          createdAt: nowIso,
+          relatedId: rule.id,
+          synced: false,
+        })
+        updatedRuleIds.add(rule.id)
+      }
+
+      if (newTxs.length === 0 && updatedRuleIds.size === 0) {
+        return { postedCount: 0, updatedTransactions: txList, updatedRules: rulesList }
+      }
+
+      const nextRules = rulesList.map((r) =>
+        updatedRuleIds.has(r.id) ? { ...r, lastPostedMonth: currentMonth } : r,
+      )
+      let nextTxs = [...newTxs, ...txList]
+
+      updateRecurringRules(nextRules)
+      updateTransactions(nextTxs)
+
+      if (session && sheetId.trim()) {
+        try {
+          if (newTxs.length > 0) {
+            await appendTransactionsToSheet(
+              session.accessToken,
+              sheetId.trim(),
+              txSheetName.trim() || 'Transactions',
+              newTxs,
+            )
+            const postedIds = new Set(newTxs.map((t) => t.id))
+            nextTxs = nextTxs.map((t) => (postedIds.has(t.id) ? { ...t, synced: true } : t))
+            updateTransactions(nextTxs)
+          }
+          await syncRecurringToSheet(
+            session.accessToken,
+            sheetId.trim(),
+            recSheetName.trim() || 'Recurring',
+            nextRules,
+          )
+        } catch {
+          // 若網路或授權暫時失敗，已先保存在本地待同步
+        }
+      }
+
+      return {
+        postedCount: newTxs.length,
+        updatedTransactions: nextTxs,
+        updatedRules: nextRules,
+      }
+    } finally {
+      recurringCheckInFlightRef.current = false
+    }
+  }
+
   const handleTypeChange = (nextType: TransactionType) => {
     setTxType(nextType)
     const firstActive = categoriesList.find((c) => c.txType === nextType && !c.isArchived)
@@ -602,6 +748,7 @@ function App() {
         config.sheetName || 'Transactions',
         config.accountsSheetName || 'Accounts',
         config.categoriesSheetName || 'Categories',
+        config.recurringSheetName || 'Recurring',
       )
 
       updateConfig({
@@ -610,6 +757,7 @@ function App() {
         sheetName: sheet.sheetName,
         accountsSheetName: sheet.accountsSheetName,
         categoriesSheetName: sheet.categoriesSheetName,
+        recurringSheetName: sheet.recurringSheetName,
       })
 
       if (sheet.created) {
@@ -618,6 +766,7 @@ function App() {
         updateTransactions([])
         updateAccounts(freshAccounts)
         updateCategories(freshCategories)
+        updateRecurringRules([])
         setAccountId(freshAccounts[0]?.id || '')
         setToAccountId(freshAccounts[0]?.id || '')
         setCategory(freshCategories.find((c) => c.txType === 'expense')?.name || '')
@@ -626,7 +775,12 @@ function App() {
           text: `已登入 Google 並自動建立專屬試算表「${sheet.spreadsheetTitle}」，設定完成！`,
         })
       } else {
-        const [remoteAccounts, remoteCategories] = await Promise.all([
+        const [remoteTx, remoteAccounts, remoteCategories, remoteRecurring] = await Promise.all([
+          fetchTransactionsFromSheet(
+            session.accessToken,
+            sheet.spreadsheetId,
+            sheet.sheetName,
+          ),
           fetchAccountsFromSheet(
             session.accessToken,
             sheet.spreadsheetId,
@@ -636,6 +790,11 @@ function App() {
             session.accessToken,
             sheet.spreadsheetId,
             sheet.categoriesSheetName,
+          ),
+          fetchRecurringFromSheet(
+            session.accessToken,
+            sheet.spreadsheetId,
+            sheet.recurringSheetName,
           ),
         ])
         if (remoteAccounts.length > 0) {
@@ -658,9 +817,38 @@ function App() {
             categoriesList,
           )
         }
+        const effectiveRules = remoteRecurring.length > 0 ? remoteRecurring : recurringRules
+        if (remoteRecurring.length > 0) {
+          updateRecurringRules(remoteRecurring)
+        } else if (recurringRules.length > 0) {
+          await syncRecurringToSheet(
+            session.accessToken,
+            sheet.spreadsheetId,
+            sheet.recurringSheetName,
+            recurringRules,
+          )
+        }
+
+        const remoteIds = new Set(remoteTx.map((r) => r.id))
+        const localPendingOnly = transactions.filter((t) => !t.synced && !remoteIds.has(t.id))
+        const merged = [...localPendingOnly, ...remoteTx.reverse()]
+        updateTransactions(merged)
+
+        const recResult = await processDueRecurringRules(
+          effectiveRules,
+          merged,
+          session,
+          sheet.spreadsheetId,
+          sheet.sheetName,
+          sheet.recurringSheetName,
+        )
         setNotice({
           kind: 'success',
-          text: `已登入 Google 並自動連結試算表「${sheet.spreadsheetTitle}」，設定完成！`,
+          text:
+            `已登入 Google 並自動連結試算表「${sheet.spreadsheetTitle}」，設定完成！` +
+            (recResult.postedCount > 0
+              ? ` 已自動補登 ${recResult.postedCount} 筆固定收支。`
+              : ''),
         })
       }
     } catch (err) {
@@ -694,6 +882,7 @@ function App() {
     setTransactions([])
     setAccounts(freshAccounts)
     setCategoriesList(freshCategories)
+    setRecurringRules([])
     setConfig(loadSyncConfig())
     setAccountId(freshAccounts[0]?.id || '')
     setToAccountId(freshAccounts[0]?.id || '')
@@ -764,7 +953,7 @@ function App() {
     setBusy(true)
     if (!silent) setNotice(null)
     try {
-      const [remoteTx, remoteAccounts, remoteCategories] = await Promise.all([
+      const [remoteTx, remoteAccounts, remoteCategories, remoteRecurring] = await Promise.all([
         fetchTransactionsFromSheet(
           activeSession.accessToken,
           config.spreadsheetId.trim(),
@@ -780,6 +969,11 @@ function App() {
           config.spreadsheetId.trim(),
           config.categoriesSheetName.trim() || 'Categories',
         ),
+        fetchRecurringFromSheet(
+          activeSession.accessToken,
+          config.spreadsheetId.trim(),
+          config.recurringSheetName?.trim() || 'Recurring',
+        ),
       ])
 
       if (remoteAccounts.length > 0) {
@@ -788,13 +982,39 @@ function App() {
       if (remoteCategories.length > 0) {
         updateCategories(remoteCategories)
       }
+      const effectiveRules = remoteRecurring.length > 0 ? remoteRecurring : recurringRules
+      if (remoteRecurring.length > 0) {
+        updateRecurringRules(remoteRecurring)
+      }
 
       const remoteIds = new Set(remoteTx.map((r) => r.id))
       const localPendingOnly = transactions.filter((t) => !t.synced && !remoteIds.has(t.id))
       const merged = [...localPendingOnly, ...remoteTx.reverse()]
       updateTransactions(merged)
+
+      const recResult = await processDueRecurringRules(
+        effectiveRules,
+        merged,
+        activeSession,
+        config.spreadsheetId.trim(),
+        config.sheetName.trim() || 'Transactions',
+        config.recurringSheetName?.trim() || 'Recurring',
+      )
+
       if (!silent) {
-        setNotice({ kind: 'success', text: `已從 Google Sheet 讀取 ${remoteTx.length} 筆紀錄` })
+        setNotice({
+          kind: 'success',
+          text:
+            `已從 Google Sheet 讀取 ${remoteTx.length} 筆紀錄` +
+            (recResult.postedCount > 0
+              ? `，並自動補登 ${recResult.postedCount} 筆固定收支`
+              : ''),
+        })
+      } else if (recResult.postedCount > 0) {
+        setNotice({
+          kind: 'success',
+          text: `已自動補登 ${recResult.postedCount} 筆固定收支並同步至 Google Sheet`,
+        })
       }
     } catch (err) {
       setNotice({
@@ -804,6 +1024,164 @@ function App() {
     } finally {
       setBusy(false)
     }
+  }
+
+  useEffect(() => {
+    if (startupRecurringDoneRef.current) return
+    if (isSheetConfigured) {
+      if (!authSession || authSession.expiresAt <= Date.now()) return
+      startupRecurringDoneRef.current = true
+      const timer = window.setTimeout(() => {
+        void pullFromSheet(true)
+      }, 0)
+      return () => window.clearTimeout(timer)
+    }
+    startupRecurringDoneRef.current = true
+    const timer = window.setTimeout(() => {
+      void processDueRecurringRules(recurringRules, transactions, null, '', '', '').then((res) => {
+        if (res.postedCount > 0) {
+          setNotice({
+            kind: 'success',
+            text: `已自動補登 ${res.postedCount} 筆固定收支（尚待連線同步）`,
+          })
+        }
+      })
+    }, 0)
+    return () => window.clearTimeout(timer)
+  })
+
+  const handleAddRecurringRule = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const parsedAmount = Number(recAmount)
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      setNotice({ kind: 'error', text: '請輸入大於 0 的固定金額' })
+      return
+    }
+    const parsedDay = Math.min(31, Math.max(1, Math.floor(Number(recDayOfMonth) || 1)))
+    const sourceAccId = recAccountId || activeAccounts[0]?.id || accounts[0]?.id || ''
+    if (!sourceAccId) {
+      setNotice({ kind: 'error', text: '請選擇帳戶' })
+      return
+    }
+    if (recTxType === 'transfer') {
+      if (!recToAccountId) {
+        setNotice({ kind: 'error', text: '請選擇轉入帳戶' })
+        return
+      }
+      if (sourceAccId === recToAccountId) {
+        setNotice({ kind: 'error', text: '轉出帳戶與轉入帳戶不能相同' })
+        return
+      }
+    }
+    const chosenCat =
+      recTxType === 'transfer'
+        ? '轉帳'
+        : categoriesList.find((c) => c.txType === recTxType && !c.isArchived && c.name === recCategory)
+            ?.name ||
+          categoriesList.find((c) => c.txType === recTxType && !c.isArchived)?.name ||
+          '其他'
+
+    const newRule: RecurringRule = {
+      id: generateRecurringId(),
+      txType: recTxType,
+      category: chosenCat,
+      amount: parsedAmount,
+      accountId: sourceAccId,
+      toAccountId: recTxType === 'transfer' ? recToAccountId : '',
+      dayOfMonth: parsedDay,
+      note: recNote.trim(),
+      lastPostedMonth: '',
+      isActive: true,
+    }
+
+    const nextRules = [...recurringRules, newRule]
+    updateRecurringRules(nextRules)
+    setRecAmount('')
+    setRecNote('')
+    setShowAddRecurringForm(false)
+
+    const activeSession = config.spreadsheetId.trim() ? await ensureGoogleAuthSession() : null
+    if (config.spreadsheetId.trim() && activeSession) {
+      try {
+        await syncRecurringToSheet(
+          activeSession.accessToken,
+          config.spreadsheetId.trim(),
+          config.recurringSheetName?.trim() || 'Recurring',
+          nextRules,
+        )
+      } catch (err) {
+        setNotice({
+          kind: 'error',
+          text: err instanceof Error ? err.message : '固定收支規則同步失敗，已暫存於本機',
+        })
+        return
+      }
+    }
+
+    const recResult = await processDueRecurringRules(
+      nextRules,
+      transactions,
+      activeSession,
+      config.spreadsheetId.trim(),
+      config.sheetName.trim() || 'Transactions',
+      config.recurringSheetName?.trim() || 'Recurring',
+    )
+    setNotice({
+      kind: 'success',
+      text:
+        recResult.postedCount > 0
+          ? `已新增固定收支規則，並立即自動補登本月紀錄！`
+          : '已新增固定收支規則！',
+    })
+  }
+
+  const handleToggleRecurringRule = async (ruleId: string) => {
+    const nextRules = recurringRules.map((r) =>
+      r.id === ruleId ? { ...r, isActive: !r.isActive } : r,
+    )
+    updateRecurringRules(nextRules)
+    if (config.spreadsheetId.trim()) {
+      const activeSession = await ensureGoogleAuthSession()
+      if (activeSession) {
+        try {
+          await syncRecurringToSheet(
+            activeSession.accessToken,
+            config.spreadsheetId.trim(),
+            config.recurringSheetName?.trim() || 'Recurring',
+            nextRules,
+          )
+        } catch (err) {
+          setNotice({
+            kind: 'error',
+            text: err instanceof Error ? err.message : '同步固定收支狀態失敗',
+          })
+        }
+      }
+    }
+  }
+
+  const handleDeleteRecurringRule = async (ruleId: string) => {
+    const nextRules = recurringRules.filter((r) => r.id !== ruleId)
+    updateRecurringRules(nextRules)
+    if (config.spreadsheetId.trim()) {
+      const activeSession = await ensureGoogleAuthSession()
+      if (activeSession) {
+        try {
+          await syncRecurringToSheet(
+            activeSession.accessToken,
+            config.spreadsheetId.trim(),
+            config.recurringSheetName?.trim() || 'Recurring',
+            nextRules,
+          )
+        } catch (err) {
+          setNotice({
+            kind: 'error',
+            text: err instanceof Error ? err.message : '刪除同步失敗',
+          })
+        }
+      }
+    }
+    setNotice({ kind: 'info', text: '已刪除固定收支規則' })
   }
 
   const handleSelectTab = (nextTab: Tab) => {
@@ -2831,73 +3209,341 @@ function App() {
       )}
 
       {tab === 'settings' && (
-        <section className="card">
-          <h2 className="card-title">Google 帳戶設定</h2>
-          <p className="helper">
-            登入 Google 後會自動在你的雲端硬碟建立或連結專屬的「SyncPenny 帳本」試算表（採用{' '}
-            <code>drive.file</code> 最小權限，只存取此帳本）。
-          </p>
+        <>
+          <section className="card">
+            <h2 className="card-title">Google 帳戶設定</h2>
+            <p className="helper">
+              登入 Google 後會自動在你的雲端硬碟建立或連結專屬的「SyncPenny 帳本」試算表（採用{' '}
+              <code>drive.file</code> 最小權限，只存取此帳本）。
+            </p>
 
-          {config.spreadsheetId.trim() && (
-            <div className="banner success">
-              <span>
-                已連結帳本：<strong>{config.spreadsheetTitle || 'SyncPenny 帳本'}</strong>
-              </span>
-              <a
-                className="link-btn"
-                href={`https://docs.google.com/spreadsheets/d/${encodeURIComponent(config.spreadsheetId.trim())}`}
-                target="_blank"
-                rel="noreferrer"
+            {config.spreadsheetId.trim() && (
+              <div className="banner success">
+                <span>
+                  已連結帳本：<strong>{config.spreadsheetTitle || 'SyncPenny 帳本'}</strong>
+                </span>
+                <a
+                  className="link-btn"
+                  href={`https://docs.google.com/spreadsheets/d/${encodeURIComponent(config.spreadsheetId.trim())}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  開啟 Google Sheet ↗
+                </a>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ flex: 1 }}
+                disabled={busy || !config.clientId.trim()}
+                onClick={handleGoogleSignIn}
               >
-                開啟 Google Sheet ↗
-              </a>
-            </div>
-          )}
-
-          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-            <button
-              type="button"
-              className="btn btn-primary"
-              style={{ flex: 1 }}
-              disabled={busy || !config.clientId.trim()}
-              onClick={handleGoogleSignIn}
-            >
-              {busy
-                ? '設定中...'
-                : isAuthValid
-                  ? '重新授權 Google'
-                  : '使用 Google 登入（一鍵完成設定）'}
-            </button>
-            {isAuthValid && (
+                {busy
+                  ? '設定中...'
+                  : isAuthValid
+                    ? '重新授權 Google'
+                    : '使用 Google 登入（一鍵完成設定）'}
+              </button>
+              {isAuthValid && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title="登出 Google"
+                  aria-label="登出 Google"
+                  onClick={() => setConfirmAction('signOut')}
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                    <polyline points="16 17 21 12 16 7" />
+                    <line x1="21" y1="12" x2="9" y2="12" />
+                  </svg>
+                </button>
+              )}
               <button
                 type="button"
                 className="icon-btn"
-                title="登出 Google"
-                aria-label="登出 Google"
-                onClick={() => setConfirmAction('signOut')}
+                title="清除本機快取"
+                aria-label="清除本機快取"
+                onClick={() => setConfirmAction('clearCache')}
               >
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-                  <polyline points="16 17 21 12 16 7" />
-                  <line x1="21" y1="12" x2="9" y2="12" />
+                  <path d="M3 6h18" />
+                  <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+                  <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
                 </svg>
               </button>
+            </div>
+          </section>
+
+          <section className="card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+              <div>
+                <h2 className="card-title" style={{ marginBottom: '4px' }}>固定收支排程</h2>
+                <p className="helper" style={{ marginBottom: 0 }}>
+                  設定每月固定支出、收入或轉帳，開啟帳本時自動登錄與補登（{recurringRules.filter((r) => r.isActive).length} 筆啟用中）。
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  setShowAddRecurringForm(false)
+                  setShowRecurringModal(true)
+                }}
+              >
+                管理 ({recurringRules.length})
+              </button>
+            </div>
+          </section>
+        </>
+      )}
+
+      {showRecurringModal && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowRecurringModal(false)
+          }}
+        >
+          <div className="sheet-modal">
+            <div className="sheet-header">
+              <h2 className="card-title">固定收支排程</h2>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                {!showAddRecurringForm && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => {
+                      const defaultCat =
+                        categoriesList.find((c) => c.txType === recTxType && !c.isArchived)?.name ||
+                        ''
+                      setRecCategory(defaultCat)
+                      setShowAddRecurringForm(true)
+                    }}
+                  >
+                    + 新增
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="sheet-close-btn"
+                  aria-label="關閉"
+                  onClick={() => setShowRecurringModal(false)}
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+
+            {showAddRecurringForm && (
+              <form
+                onSubmit={handleAddRecurringRule}
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '10px',
+                  padding: '12px',
+                  borderRadius: '14px',
+                  background: 'rgba(255, 255, 255, 0.03)',
+                  border: '1px solid var(--border)',
+                }}
+              >
+                <div className="segmented">
+                  {(['expense', 'income', 'transfer'] as TransactionType[]).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      className={recTxType === t ? `active ${t}` : ''}
+                      onClick={() => {
+                        setRecTxType(t)
+                        const firstCat =
+                          categoriesList.find((c) => c.txType === t && !c.isArchived)?.name || ''
+                        setRecCategory(firstCat)
+                      }}
+                    >
+                      {TX_TYPE_LABELS[t]}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="row-2">
+                  <div className="field">
+                    <label htmlFor="rec-amount">金額 (NT$)</label>
+                    <input
+                      id="rec-amount"
+                      className="input"
+                      type="number"
+                      min="1"
+                      step="1"
+                      placeholder="例如 12000"
+                      value={recAmount}
+                      onChange={(e) => setRecAmount(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="rec-day">每月入帳日 (1-31)</label>
+                    <input
+                      id="rec-day"
+                      className="input"
+                      type="number"
+                      min="1"
+                      max="31"
+                      step="1"
+                      value={recDayOfMonth}
+                      onChange={(e) => setRecDayOfMonth(e.target.value)}
+                      required
+                    />
+                  </div>
+                </div>
+
+                {recTxType !== 'transfer' && (
+                  <div className="field">
+                    <label htmlFor="rec-category">分類</label>
+                    <select
+                      id="rec-category"
+                      className="select"
+                      value={recCategory}
+                      onChange={(e) => setRecCategory(e.target.value)}
+                    >
+                      {categoriesList
+                        .filter((c) => c.txType === recTxType && !c.isArchived)
+                        .sort((a, b) => a.sortOrder - b.sortOrder)
+                        .map((c) => (
+                          <option key={c.id} value={c.name}>
+                            {c.name}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className={recTxType === 'transfer' ? 'row-2' : 'field'}>
+                  <div className="field">
+                    <label htmlFor="rec-account">
+                      {recTxType === 'transfer' ? '轉出帳戶' : '帳戶'}
+                    </label>
+                    <select
+                      id="rec-account"
+                      className="select"
+                      value={recAccountId}
+                      onChange={(e) => setRecAccountId(e.target.value)}
+                    >
+                      {activeAccounts.map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          {accountNameMap.get(acc.id) || acc.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {recTxType === 'transfer' && (
+                    <div className="field">
+                      <label htmlFor="rec-to-account">轉入帳戶</label>
+                      <select
+                        id="rec-to-account"
+                        className="select"
+                        value={recToAccountId}
+                        onChange={(e) => setRecToAccountId(e.target.value)}
+                      >
+                        {activeAccounts.map((acc) => (
+                          <option key={acc.id} value={acc.id}>
+                            {accountNameMap.get(acc.id) || acc.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+
+                <div className="field">
+                  <label htmlFor="rec-note">備註（選填）</label>
+                  <input
+                    id="rec-note"
+                    className="input"
+                    type="text"
+                    maxLength={40}
+                    placeholder="例如 房租、電信費、每月定期定額"
+                    value={recNote}
+                    onChange={(e) => setRecNote(e.target.value)}
+                  />
+                </div>
+
+                <div className="row-2">
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => setShowAddRecurringForm(false)}
+                  >
+                    取消
+                  </button>
+                  <button type="submit" className="btn btn-primary" disabled={busy}>
+                    儲存規則
+                  </button>
+                </div>
+              </form>
             )}
-            <button
-              type="button"
-              className="icon-btn"
-              title="清除本機快取"
-              aria-label="清除本機快取"
-              onClick={() => setConfirmAction('clearCache')}
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M3 6h18" />
-                <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
-                <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
-              </svg>
-            </button>
+
+            {recurringRules.length === 0 ? (
+              <p className="helper">尚無固定收支規則，點擊右上角「+ 新增」建立第一筆每月排程。</p>
+            ) : (
+              <div className="tx-list">
+                {recurringRules.map((rule) => {
+                  const accountLabel =
+                    rule.txType === 'transfer'
+                      ? `${accountNameMap.get(rule.accountId) || rule.accountId} → ${accountNameMap.get(rule.toAccountId || '') || rule.toAccountId || ''}`
+                      : accountNameMap.get(rule.accountId) || rule.accountId
+                  return (
+                    <div key={rule.id} className="tx-item">
+                      <div className="tx-left">
+                        <div className="tx-title">
+                          <span>{rule.txType === 'transfer' ? '轉帳' : rule.category}</span>
+                          <span className="tx-account-tag">({accountLabel})</span>
+                          <span className={`badge ${rule.isActive ? 'synced' : 'pending'}`}>
+                            {rule.isActive ? '啟用中' : '已暫停'}
+                          </span>
+                        </div>
+                        <div className="tx-meta">
+                          每月 {rule.dayOfMonth} 日
+                          {rule.note ? ` · ${rule.note}` : ''}
+                          {rule.lastPostedMonth ? ` · 上次入帳 ${rule.lastPostedMonth}` : ' · 尚未入帳'}
+                        </div>
+                      </div>
+                      <div className="tx-right" style={{ gap: '6px' }}>
+                        <span className={`tx-amount ${rule.txType}`}>
+                          {rule.txType === 'expense' ? '-' : rule.txType === 'income' ? '+' : '⇄ '}
+                          ${rule.amount.toLocaleString()}
+                        </span>
+                        <div style={{ display: 'flex', gap: '4px' }}>
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            style={{ padding: '4px 8px', fontSize: '0.72rem' }}
+                            onClick={() => handleToggleRecurringRule(rule.id)}
+                          >
+                            {rule.isActive ? '暫停' : '啟用'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            style={{ padding: '4px 8px', fontSize: '0.72rem' }}
+                            onClick={() => handleDeleteRecurringRule(rule.id)}
+                          >
+                            刪除
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
           </div>
-        </section>
+        </div>
       )}
 
       {confirmAction && (

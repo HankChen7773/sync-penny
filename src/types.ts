@@ -41,6 +41,19 @@ export interface AuthSession {
   expiresAt: number
 }
 
+export interface RecurringRule {
+  id: string
+  txType: TransactionType
+  category: string
+  amount: number
+  accountId: string
+  toAccountId?: string
+  dayOfMonth: number
+  note: string
+  lastPostedMonth: string
+  isActive: boolean
+}
+
 export interface SyncConfig {
   clientId: string
   spreadsheetId: string
@@ -48,6 +61,7 @@ export interface SyncConfig {
   sheetName: string
   accountsSheetName: string
   categoriesSheetName: string
+  recurringSheetName: string
 }
 
 export const ACCOUNT_TYPE_LABELS: Record<AccountType, string> = {

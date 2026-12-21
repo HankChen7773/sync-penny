@@ -44,6 +44,10 @@ export function generateCategoryId(txType: TransactionType): string {
   return `CAT-${code}-${session_id}-${nextSeq()}`
 }
 
+export function generateRecurringId(): string {
+  return `REC-${session_id}-${nextSeq()}`
+}
+
 export function createDefaultAccounts(): Account[] {
   return [
     {

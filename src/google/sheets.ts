@@ -3,6 +3,7 @@ import {
   type Account,
   type AccountType,
   type CategoryItem,
+  type RecurringRule,
   type Transaction,
   type TransactionType,
 } from '../types'
@@ -41,6 +42,19 @@ export const CATEGORY_HEADERS = [
   '交易類型',
   '封存',
   '排序',
+]
+
+export const RECURRING_HEADERS = [
+  'ID',
+  '類型',
+  '分類',
+  '金額',
+  '帳戶',
+  '轉入帳戶',
+  '每月日期',
+  '備註',
+  '上次入帳月份',
+  '啟用',
 ]
 
 async function parseGoogleResponse<T>(res: Response): Promise<T> {
@@ -86,12 +100,14 @@ export async function findOrCreateSyncPennySpreadsheet(
   sheetName = 'Transactions',
   accountsSheetName = 'Accounts',
   categoriesSheetName = 'Categories',
+  recurringSheetName = 'Recurring',
 ): Promise<{
   spreadsheetId: string
   spreadsheetTitle: string
   sheetName: string
   accountsSheetName: string
   categoriesSheetName: string
+  recurringSheetName: string
   created: boolean
   accounts?: Account[]
   categories?: CategoryItem[]
@@ -100,13 +116,16 @@ export async function findOrCreateSyncPennySpreadsheet(
   if (existing) {
     await ensureSheetTabExists(accessToken, existing.spreadsheetId, accountsSheetName)
     await ensureSheetTabExists(accessToken, existing.spreadsheetId, categoriesSheetName)
+    await ensureSheetTabExists(accessToken, existing.spreadsheetId, recurringSheetName)
     await writeHeaderRow(accessToken, existing.spreadsheetId, sheetName, SHEET_HEADERS)
+    await writeHeaderRow(accessToken, existing.spreadsheetId, recurringSheetName, RECURRING_HEADERS)
     return {
       spreadsheetId: existing.spreadsheetId,
       spreadsheetTitle: existing.spreadsheetTitle,
       sheetName,
       accountsSheetName,
       categoriesSheetName,
+      recurringSheetName,
       created: false,
     }
   }
@@ -117,6 +136,7 @@ export async function findOrCreateSyncPennySpreadsheet(
     sheetName,
     accountsSheetName,
     categoriesSheetName,
+    recurringSheetName,
   )
   return { ...created, created: true }
 }
@@ -127,6 +147,7 @@ export async function createSyncPennySpreadsheet(
   sheetName = 'Transactions',
   accountsSheetName = 'Accounts',
   categoriesSheetName = 'Categories',
+  recurringSheetName = 'Recurring',
   initialAccounts: Account[] = createDefaultAccounts(),
   initialCategories: CategoryItem[] = createDefaultCategories(),
 ): Promise<{
@@ -135,6 +156,7 @@ export async function createSyncPennySpreadsheet(
   sheetName: string
   accountsSheetName: string
   categoriesSheetName: string
+  recurringSheetName: string
   accounts: Account[]
   categories: CategoryItem[]
 }> {
@@ -150,6 +172,7 @@ export async function createSyncPennySpreadsheet(
         { properties: { title: sheetName } },
         { properties: { title: accountsSheetName } },
         { properties: { title: categoriesSheetName } },
+        { properties: { title: recurringSheetName } },
       ],
     }),
   })
@@ -160,6 +183,7 @@ export async function createSyncPennySpreadsheet(
   }>(res)
 
   await writeHeaderRow(accessToken, created.spreadsheetId, sheetName, SHEET_HEADERS)
+  await writeHeaderRow(accessToken, created.spreadsheetId, recurringSheetName, RECURRING_HEADERS)
   await syncAccountsToSheet(
     accessToken,
     created.spreadsheetId,
@@ -179,6 +203,7 @@ export async function createSyncPennySpreadsheet(
     sheetName,
     accountsSheetName,
     categoriesSheetName,
+    recurringSheetName,
     accounts: initialAccounts,
     categories: initialCategories,
   }
@@ -675,4 +700,108 @@ export async function renameCategoryInTransactionsSheet(
   )
 
   return updates.length
+}
+
+export async function syncRecurringToSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  recurringSheetName: string,
+  rules: RecurringRule[],
+): Promise<void> {
+  await ensureSheetTabExists(accessToken, spreadsheetId, recurringSheetName)
+
+  const clearRange = `${recurringSheetName}!A:J`
+  await parseGoogleResponse(
+    await fetch(
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(clearRange)}:clear`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+      },
+    ),
+  )
+
+  const rows = [
+    RECURRING_HEADERS,
+    ...rules.map((rule) => [
+      rule.id,
+      rule.txType === 'income' ? '收入' : rule.txType === 'transfer' ? '轉帳' : '支出',
+      rule.txType === 'transfer' ? '轉帳' : rule.category,
+      rule.amount,
+      rule.accountId,
+      rule.toAccountId || '',
+      rule.dayOfMonth,
+      rule.note || '',
+      rule.lastPostedMonth || '',
+      rule.isActive ? 'TRUE' : 'FALSE',
+    ]),
+  ]
+
+  const range = `${recurringSheetName}!A1:J${rows.length}`
+  await parseGoogleResponse(
+    await fetch(
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
+      {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          range,
+          majorDimension: 'ROWS',
+          values: rows,
+        }),
+      },
+    ),
+  )
+}
+
+export async function fetchRecurringFromSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  recurringSheetName: string,
+): Promise<RecurringRule[]> {
+  await ensureSheetTabExists(accessToken, spreadsheetId, recurringSheetName)
+  await writeHeaderRow(accessToken, spreadsheetId, recurringSheetName, RECURRING_HEADERS)
+  const range = `${recurringSheetName}!A2:J`
+  const res = await fetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
+    {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    },
+  )
+
+  const data = await parseGoogleResponse<{ values?: string[][] }>(res)
+  const rows = data.values ?? []
+  if (rows.length === 0) return []
+
+  return rows
+    .filter((row) => row.length >= 4 && row[0]?.trim())
+    .map((row): RecurringRule => {
+      const rawType = row[1] ?? ''
+      const txType: TransactionType =
+        rawType === '收入' || rawType === 'income'
+          ? 'income'
+          : rawType === '轉帳' || rawType === 'transfer'
+            ? 'transfer'
+            : 'expense'
+      const parsedDay = Math.min(31, Math.max(1, Math.floor(Number(row[6]) || 1)))
+      return {
+        id: row[0].trim(),
+        txType,
+        category: row[2]?.trim() || (txType === 'transfer' ? '轉帳' : '其他'),
+        amount: Number(row[3]) || 0,
+        accountId: row[4]?.trim() || '',
+        toAccountId: row[5]?.trim() || '',
+        dayOfMonth: parsedDay,
+        note: row[7] || '',
+        lastPostedMonth: row[8]?.trim() || '',
+        isActive: String(row[9] ?? 'TRUE').toUpperCase() !== 'FALSE',
+      }
+    })
 }

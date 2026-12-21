@@ -4,6 +4,7 @@ import {
   type AccountType,
   type AuthSession,
   type CategoryItem,
+  type RecurringRule,
   type SyncConfig,
   type Transaction,
 } from './types'
@@ -11,6 +12,7 @@ import {
 const TX_STORAGE_KEY = 'sync_penny_transactions_v1'
 const ACCOUNTS_STORAGE_KEY = 'sync_penny_accounts_v1'
 const CATEGORIES_STORAGE_KEY = 'sync_penny_categories_v1'
+const RECURRING_STORAGE_KEY = 'sync_penny_recurring_v1'
 const CONFIG_STORAGE_KEY = 'sync_penny_config_v1'
 const AUTH_SESSION_STORAGE_KEY = 'sync_penny_auth_session_v1'
 const AUTH_HISTORY_STORAGE_KEY = 'sync_penny_has_auth_v1'
@@ -107,6 +109,38 @@ export function saveCategories(categories: CategoryItem[]): void {
   localStorage.setItem(CATEGORIES_STORAGE_KEY, JSON.stringify(categories))
 }
 
+export function loadRecurringRules(): RecurringRule[] {
+  try {
+    const raw = localStorage.getItem(RECURRING_STORAGE_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return (parsed as Partial<RecurringRule>[]).map((rule) => ({
+      id: rule.id || '',
+      txType:
+        rule.txType === 'income'
+          ? 'income'
+          : rule.txType === 'transfer'
+            ? 'transfer'
+            : 'expense',
+      category: rule.category || '其他',
+      amount: Number(rule.amount) || 0,
+      accountId: rule.accountId || '',
+      toAccountId: rule.toAccountId || '',
+      dayOfMonth: Math.min(31, Math.max(1, Number(rule.dayOfMonth) || 1)),
+      note: rule.note || '',
+      lastPostedMonth: rule.lastPostedMonth || '',
+      isActive: rule.isActive !== false,
+    }))
+  } catch {
+    return []
+  }
+}
+
+export function saveRecurringRules(rules: RecurringRule[]): void {
+  localStorage.setItem(RECURRING_STORAGE_KEY, JSON.stringify(rules))
+}
+
 export function loadSyncConfig(): SyncConfig {
   const envClientId =
     (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined)?.trim() ||
@@ -118,6 +152,7 @@ export function loadSyncConfig(): SyncConfig {
     sheetName: 'Transactions',
     accountsSheetName: 'Accounts',
     categoriesSheetName: 'Categories',
+    recurringSheetName: 'Recurring',
   }
 
   try {
@@ -131,6 +166,7 @@ export function loadSyncConfig(): SyncConfig {
       sheetName: parsed.sheetName?.trim() || 'Transactions',
       accountsSheetName: parsed.accountsSheetName?.trim() || 'Accounts',
       categoriesSheetName: parsed.categoriesSheetName?.trim() || 'Categories',
+      recurringSheetName: parsed.recurringSheetName?.trim() || 'Recurring',
     }
   } catch {
     return defaults
@@ -184,6 +220,7 @@ export function clearAllLocalData(): void {
   localStorage.removeItem(TX_STORAGE_KEY)
   localStorage.removeItem(ACCOUNTS_STORAGE_KEY)
   localStorage.removeItem(CATEGORIES_STORAGE_KEY)
+  localStorage.removeItem(RECURRING_STORAGE_KEY)
   localStorage.removeItem(CONFIG_STORAGE_KEY)
   localStorage.removeItem(AUTH_SESSION_STORAGE_KEY)
   localStorage.removeItem(AUTH_HISTORY_STORAGE_KEY)
