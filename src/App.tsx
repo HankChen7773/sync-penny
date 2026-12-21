@@ -315,6 +315,20 @@ function App() {
   const [editTxAccountId, setEditTxAccountId] = useState('')
   const [editTxToAccountId, setEditTxToAccountId] = useState('')
   const [editTxNote, setEditTxNote] = useState('')
+  const todayDayBtnRef = useRef<HTMLButtonElement | null>(null)
+  const [scrollToTodayTick, setScrollToTodayTick] = useState(0)
+
+  useEffect(() => {
+    if (scrollToTodayTick === 0 || tab !== 'list') return
+    const timer = window.setTimeout(() => {
+      todayDayBtnRef.current?.scrollIntoView({
+        behavior: 'smooth',
+        inline: 'center',
+        block: 'nearest',
+      })
+    }, 30)
+    return () => window.clearTimeout(timer)
+  }, [scrollToTodayTick, tab, listMonth])
 
   const txDateSet = useMemo(() => {
     const set = new Set<string>()
@@ -1216,9 +1230,6 @@ function App() {
             <span className="brand-dot" aria-hidden="true" />
             SyncPenny
           </h1>
-          <span className="brand-sub">
-            {config.spreadsheetTitle ? config.spreadsheetTitle : '個人 Google Sheet 錢包'}
-          </span>
         </div>
         <span className={`status-pill ${isAuthValid && isSheetConfigured ? 'connected' : 'disconnected'}`}>
           {isAuthValid && isSheetConfigured
@@ -1492,11 +1503,11 @@ function App() {
             <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
               <button
                 type="button"
-                className={`chip ${listFilterDate === todayLabelDate ? 'selected' : ''}`}
-                style={{ padding: '5px 10px', fontSize: '0.76rem' }}
+                className="btn btn-outline btn-sm"
                 onClick={() => {
                   setListMonth(todayLabelDate.slice(0, 7))
                   setListFilterDate(todayLabelDate)
+                  setScrollToTodayTick((n) => n + 1)
                 }}
               >
                 今天
@@ -1518,9 +1529,11 @@ function App() {
           <div className="cw-date-strip" role="tablist" aria-label="CWMoney 日期捲軸">
             {monthDays.map((d) => {
               const isActive = listFilterDate === d.dateStr
+              const isTodayCell = d.dateStr === todayLabelDate
               return (
                 <button
                   key={d.dateStr}
+                  ref={isTodayCell ? todayDayBtnRef : undefined}
                   type="button"
                   className={`cw-day-cell ${isActive ? 'active' : ''}`}
                   onClick={() => setListFilterDate(isActive ? '' : d.dateStr)}
