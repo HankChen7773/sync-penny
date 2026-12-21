@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
 import {
+  generateAccountId,
+  generateCategoryId,
+  generateTransactionId,
+  type TxIdKind,
+} from './id'
+import {
   type AuthSession,
   isGisLoaded,
   requestGoogleAccessToken,
@@ -71,11 +77,6 @@ function getYesterdayDateString(): string {
   return `${y}-${m}-${day}`
 }
 
-function generateTransactionId(dateStr: string, cat: string): string {
-  const compactDate = dateStr.replace(/-/g, '')
-  return `${compactDate}-${cat}-${Date.now()}`
-}
-
 function App() {
   const [tab, setTab] = useState<Tab>('add')
   const [transactions, setTransactions] = useState<Transaction[]>(() => loadTransactions())
@@ -105,7 +106,7 @@ function App() {
   })
   const [toAccountId, setToAccountId] = useState<string>(() => {
     const loaded = loadAccounts().filter((a) => !a.isArchived)
-    return loaded[1]?.id || loaded[0]?.id || DEFAULT_ACCOUNTS[1].id
+    return loaded[1]?.id || loaded[0]?.id || DEFAULT_ACCOUNTS[0].id
   })
   const [feeInput, setFeeInput] = useState('')
   const [note, setNote] = useState('')
@@ -745,8 +746,11 @@ function App() {
     }
 
     const nowIso = new Date().toISOString()
+    const txKind: TxIdKind =
+      txType === 'income' ? 'INC' : txType === 'transfer' ? 'TRF' : 'EXP'
+    const mainTxId = generateTransactionId(date, txKind)
     const newTx: Transaction = {
-      id: generateTransactionId(date, selectedCategory),
+      id: mainTxId,
       date,
       type: txType,
       category: selectedCategory,
@@ -755,6 +759,7 @@ function App() {
       toAccountId: txType === 'transfer' ? toAccountId : '',
       note: note.trim(),
       createdAt: nowIso,
+      relatedId: '',
       synced: false,
     }
 
@@ -765,7 +770,7 @@ function App() {
         ? `轉帳至 ${toAccName} 手續費 · ${note.trim()}`
         : `轉帳至 ${toAccName} 手續費`
       createdItems.push({
-        id: `${generateTransactionId(date, '手續費')}-FEE`,
+        id: generateTransactionId(date, 'FEE'),
         date,
         type: 'expense',
         category: '手續費',
@@ -774,6 +779,7 @@ function App() {
         toAccountId: '',
         note: feeNote,
         createdAt: nowIso,
+        relatedId: mainTxId,
         synced: false,
       })
     }
@@ -833,7 +839,7 @@ function App() {
     const parsedInitial = Number(accInitialBalance)
     const parentAcc = accParentId ? parentAccounts.find((p) => p.id === accParentId) : undefined
     const newAcc: Account = {
-      id: `ACC-${Date.now()}`,
+      id: generateAccountId(),
       name: trimmedName,
       parentId: parentAcc ? parentAcc.id : '',
       polarity: parentAcc ? parentAcc.polarity : accPolarity,
@@ -948,11 +954,12 @@ function App() {
       ? parentCategoriesForManage.find((p) => p.id === newCatParentId)
       : undefined
 
+    const resolvedType = parentCat ? parentCat.txType : catManageType
     const newCat: CategoryItem = {
-      id: `CAT-${Date.now()}`,
+      id: generateCategoryId(resolvedType),
       name: trimmed,
       parentId: parentCat ? parentCat.id : '',
-      txType: parentCat ? parentCat.txType : catManageType,
+      txType: resolvedType,
       isArchived: false,
       sortOrder: maxOrder + 1,
     }

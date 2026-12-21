@@ -23,6 +23,7 @@ export const SHEET_HEADERS = [
   '轉入帳戶',
   '備註',
   '建立時間',
+  '關聯單號',
 ]
 
 export const ACCOUNT_HEADERS = [
@@ -370,7 +371,7 @@ export async function appendTransactionsToSheet(
 ): Promise<void> {
   if (transactions.length === 0) return
 
-  const range = `${sheetName}!A:I`
+  const range = `${sheetName}!A:J`
   const values = transactions.map((tx) => [
     tx.id,
     tx.date,
@@ -381,6 +382,7 @@ export async function appendTransactionsToSheet(
     tx.toAccountId || '',
     tx.note,
     tx.createdAt,
+    tx.relatedId || '',
   ])
 
   const res = await fetch(
@@ -407,7 +409,7 @@ export async function fetchTransactionsFromSheet(
   spreadsheetId: string,
   sheetName: string,
 ): Promise<Transaction[]> {
-  const range = `${sheetName}!A2:I`
+  const range = `${sheetName}!A2:J`
   const res = await fetch(
     `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
     {
@@ -430,7 +432,7 @@ export async function fetchTransactionsFromSheet(
           : rawType === '轉帳' || rawType === 'transfer'
             ? 'transfer'
             : 'expense'
-      const hasNineCols = row.length >= 9
+      const hasNineOrMoreCols = row.length >= 9
       return {
         id: row[0] || '',
         date: row[1] || '',
@@ -438,9 +440,10 @@ export async function fetchTransactionsFromSheet(
         category: row[3] || '其他',
         amount: Number(row[4]) || 0,
         accountId: row[5] || DEFAULT_ACCOUNTS[0].id,
-        toAccountId: hasNineCols ? row[6] || '' : '',
-        note: hasNineCols ? row[7] || '' : row[6] || '',
-        createdAt: hasNineCols ? row[8] || '' : row[7] || '',
+        toAccountId: hasNineOrMoreCols ? row[6] || '' : '',
+        note: hasNineOrMoreCols ? row[7] || '' : row[6] || '',
+        createdAt: hasNineOrMoreCols ? row[8] || '' : row[7] || '',
+        relatedId: row[9] || '',
         synced: true,
       }
     })

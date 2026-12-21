@@ -26,6 +26,7 @@ export interface Transaction {
   toAccountId?: string
   note: string
   createdAt: string
+  relatedId?: string
   synced: boolean
 }
 
@@ -74,26 +75,6 @@ export const DEFAULT_ACCOUNTS: Account[] = [
     name: '現金錢包',
     polarity: 'asset',
     type: 'cash',
-    initialBalance: 0,
-    currency: 'TWD',
-    isArchived: false,
-    note: '',
-  },
-  {
-    id: 'ACC-BANK',
-    name: '銀行帳戶',
-    polarity: 'asset',
-    type: 'bank',
-    initialBalance: 0,
-    currency: 'TWD',
-    isArchived: false,
-    note: '',
-  },
-  {
-    id: 'ACC-CREDIT',
-    name: '信用卡',
-    polarity: 'liability',
-    type: 'credit',
     initialBalance: 0,
     currency: 'TWD',
     isArchived: false,

@@ -36,6 +36,7 @@ export function loadTransactions(): Transaction[] {
       toAccountId: tx.toAccountId || '',
       note: tx.note || '',
       createdAt: tx.createdAt || '',
+      relatedId: tx.relatedId || '',
       synced: Boolean(tx.synced),
     }))
   } catch {
