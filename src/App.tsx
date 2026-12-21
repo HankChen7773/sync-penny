@@ -108,6 +108,7 @@ function App() {
   const [note, setNote] = useState('')
 
   // Account edit & new account form state
+  const [accViewPolarity, setAccViewPolarity] = useState<AccountPolarity>('asset')
   const [accName, setAccName] = useState('')
   const [accParentId, setAccParentId] = useState('')
   const [accType, setAccType] = useState<AccountType>('bank')
@@ -1470,18 +1471,50 @@ function App() {
 
           <section className="card">
             <div className="section-header">
-              <h2 className="card-title">帳戶總覽 ({accounts.length})</h2>
+              <h2 className="card-title">
+                {ACCOUNT_POLARITY_LABELS[accViewPolarity]}帳戶 (
+                {accounts.filter((acc) => acc.polarity === accViewPolarity).length})
+              </h2>
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
-                onClick={() => setShowAddAccountModal(true)}
+                onClick={() => {
+                  setAccParentId('')
+                  setAccPolarity(accViewPolarity)
+                  setAccType(accViewPolarity === 'liability' ? 'credit' : 'bank')
+                  setShowAddAccountModal(true)
+                }}
               >
                 + 新增帳戶
               </button>
             </div>
+
+            <div className="segmented segmented-2">
+              <button
+                type="button"
+                className={accViewPolarity === 'asset' ? 'active income' : ''}
+                onClick={() => setAccViewPolarity('asset')}
+              >
+                資產
+              </button>
+              <button
+                type="button"
+                className={accViewPolarity === 'liability' ? 'active expense' : ''}
+                onClick={() => setAccViewPolarity('liability')}
+              >
+                負債
+              </button>
+            </div>
+
+            {accounts.filter((acc) => !acc.parentId && acc.polarity === accViewPolarity).length ===
+            0 ? (
+              <p className="helper">
+                目前還沒有{ACCOUNT_POLARITY_LABELS[accViewPolarity]}帳戶，點擊右上方「+ 新增帳戶」建立。
+              </p>
+            ) : (
             <div className="tx-list">
               {accounts
-                .filter((acc) => !acc.parentId)
+                .filter((acc) => !acc.parentId && acc.polarity === accViewPolarity)
                 .map((parent) => {
                   const children = accounts.filter((c) => c.parentId === parent.id)
                   const ownBalance = accountBalances.get(parent.id) ?? parent.initialBalance
@@ -1558,6 +1591,7 @@ function App() {
                   )
                 })}
             </div>
+            )}
           </section>
         </>
       )}
