@@ -51,7 +51,7 @@ import {
   type TransactionType,
 } from './types'
 
-type Tab = 'add' | 'list' | 'accounts' | 'categories' | 'settings'
+type Tab = 'list' | 'accounts' | 'categories' | 'settings'
 
 const TX_TYPE_LABELS: Record<TransactionType, string> = {
   expense: '支出',
@@ -77,7 +77,7 @@ function getYesterdayDateString(): string {
 }
 
 function App() {
-  const [tab, setTab] = useState<Tab>('add')
+  const [tab, setTab] = useState<Tab>('list')
   const [transactions, setTransactions] = useState<Transaction[]>(() => loadTransactions())
   const [accounts, setAccounts] = useState<Account[]>(() => loadAccounts())
   const [categoriesList, setCategoriesList] = useState<CategoryItem[]>(() => loadCategories())
@@ -299,6 +299,7 @@ function App() {
   const [detailCategoryId, setDetailCategoryId] = useState<string>('')
   const [showAddAccountModal, setShowAddAccountModal] = useState(false)
   const [showAddCategoryModal, setShowAddCategoryModal] = useState(false)
+  const [showAddTxModal, setShowAddTxModal] = useState(false)
   const [confirmAction, setConfirmAction] = useState<'signOut' | 'clearCache' | null>(null)
   const [editingTx, setEditingTx] = useState<Transaction | null>(null)
   const [editTxDate, setEditTxDate] = useState('')
@@ -848,6 +849,7 @@ function App() {
     setAmountInput('')
     setFeeInput('')
     setNote('')
+    setShowAddTxModal(false)
 
     if (isSheetConfigured) {
       await syncPendingToGoogle(nextList)
@@ -1252,187 +1254,6 @@ function App() {
             前往設定
           </button>
         </div>
-      )}
-
-      {tab === 'add' && (
-        <form className="card" onSubmit={handleAddTransaction}>
-          <div className="segmented">
-            <button
-              type="button"
-              className={txType === 'expense' ? 'active expense' : ''}
-              onClick={() => handleTypeChange('expense')}
-            >
-              支出
-            </button>
-            <button
-              type="button"
-              className={txType === 'income' ? 'active income' : ''}
-              onClick={() => handleTypeChange('income')}
-            >
-              收入
-            </button>
-            <button
-              type="button"
-              className={txType === 'transfer' ? 'active transfer' : ''}
-              onClick={() => handleTypeChange('transfer')}
-            >
-              轉帳
-            </button>
-          </div>
-
-          <div className="amount-stage">
-            <div className="amount-row">
-              <span className="amount-currency">NT$</span>
-              <input
-                id="amount"
-                className="amount-display-input"
-                type="number"
-                inputMode="decimal"
-                min="1"
-                step="any"
-                placeholder="0"
-                value={amountInput}
-                onChange={(e) => setAmountInput(e.target.value)}
-                required
-              />
-            </div>
-          </div>
-
-          {txType !== 'transfer' && (
-            <div className="field">
-              <label>分類</label>
-              <button
-                type="button"
-                className="picker-trigger"
-                onClick={() => {
-                  setPickerSearch('')
-                  setPickerMode('category')
-                }}
-              >
-                <span>
-                  {orderedActiveCategories.length === 0
-                    ? '目前無可用分類（點此或前往分類頁新增）'
-                    : categoryDisplayMap.get(`${txType}::${category}`) || category || '請選擇分類'}
-                </span>
-                <span className="picker-trigger-arrow" aria-hidden="true">
-                  ›
-                </span>
-              </button>
-            </div>
-          )}
-
-          <div className="row-2">
-            <div className="field">
-              <label>{txType === 'transfer' ? '轉出帳戶' : '帳戶'}</label>
-              <button
-                type="button"
-                className="picker-trigger"
-                onClick={() => {
-                  setPickerSearch('')
-                  setPickerMode('account')
-                }}
-              >
-                <span>{accountNameMap.get(accountId) || '請選擇帳戶'}</span>
-                <span className="picker-trigger-arrow" aria-hidden="true">
-                  ›
-                </span>
-              </button>
-            </div>
-            {txType === 'transfer' ? (
-              <div className="field">
-                <label>轉入帳戶</label>
-                <button
-                  type="button"
-                  className="picker-trigger"
-                  onClick={() => {
-                    setPickerSearch('')
-                    setPickerMode('toAccount')
-                  }}
-                >
-                  <span>{accountNameMap.get(toAccountId) || '請選擇轉入帳戶'}</span>
-                  <span className="picker-trigger-arrow" aria-hidden="true">
-                    ›
-                  </span>
-                </button>
-              </div>
-            ) : (
-              <div className="field">
-                <label htmlFor="date">日期</label>
-                <input
-                  id="date"
-                  className="input"
-                  type="date"
-                  value={date}
-                  onChange={(e) => setDate(e.target.value)}
-                  required
-                />
-              </div>
-            )}
-          </div>
-
-          {txType === 'transfer' && (
-            <div className="row-2">
-              <div className="field">
-                <label htmlFor="date">日期</label>
-                <input
-                  id="date"
-                  className="input"
-                  type="date"
-                  value={date}
-                  onChange={(e) => setDate(e.target.value)}
-                  required
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="transfer-fee">手續費（選填）</label>
-                <input
-                  id="transfer-fee"
-                  className="input"
-                  type="number"
-                  inputMode="decimal"
-                  min="0"
-                  step="any"
-                  placeholder="0"
-                  value={feeInput}
-                  onChange={(e) => setFeeInput(e.target.value)}
-                />
-              </div>
-            </div>
-          )}
-
-          <div className="field">
-            <label htmlFor="note">備註（選填）</label>
-            <input
-              id="note"
-              className="input"
-              type="text"
-              maxLength={120}
-              placeholder="例如：午餐便當"
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-            />
-          </div>
-
-          <div className="row-2">
-            <button
-              type="button"
-              className="btn btn-secondary"
-              disabled={busy}
-              onClick={() => {
-                setAmountInput('')
-                setFeeInput('')
-                setNote('')
-                setDate(getTodayDateString())
-                setNotice(null)
-              }}
-            >
-              取消
-            </button>
-            <button type="submit" className="btn btn-primary" disabled={busy}>
-              {busy ? '處理中...' : '確定'}
-            </button>
-          </div>
-        </form>
       )}
 
       {tab === 'list' && (
@@ -2433,6 +2254,223 @@ function App() {
         </div>
       )}
 
+      {tab === 'list' && (
+        <button
+          type="button"
+          className="fab-add-btn"
+          aria-label="新增記帳"
+          onClick={() => {
+            setDate(listFilterDate || getTodayDateString())
+            setShowAddTxModal(true)
+          }}
+        >
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+          <span>記帳</span>
+        </button>
+      )}
+
+      {showAddTxModal && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowAddTxModal(false)
+          }}
+        >
+          <form className="sheet-modal" onSubmit={handleAddTransaction}>
+            <div className="sheet-header">
+              <h2 className="card-title">新增記帳</h2>
+              <button
+                type="button"
+                className="sheet-close-btn"
+                aria-label="關閉"
+                onClick={() => setShowAddTxModal(false)}
+              >
+                ✕
+              </button>
+            </div>
+            <div className="segmented">
+              <button
+                type="button"
+                className={txType === 'expense' ? 'active expense' : ''}
+                onClick={() => handleTypeChange('expense')}
+              >
+                支出
+              </button>
+              <button
+                type="button"
+                className={txType === 'income' ? 'active income' : ''}
+                onClick={() => handleTypeChange('income')}
+              >
+                收入
+              </button>
+              <button
+                type="button"
+                className={txType === 'transfer' ? 'active transfer' : ''}
+                onClick={() => handleTypeChange('transfer')}
+              >
+                轉帳
+              </button>
+            </div>
+
+            <div className="amount-stage">
+              <div className="amount-row">
+                <span className="amount-currency">NT$</span>
+                <input
+                  id="amount"
+                  className="amount-display-input"
+                  type="number"
+                  inputMode="decimal"
+                  min="1"
+                  step="any"
+                  placeholder="0"
+                  value={amountInput}
+                  onChange={(e) => setAmountInput(e.target.value)}
+                  required
+                />
+              </div>
+            </div>
+
+            {txType !== 'transfer' && (
+              <div className="field">
+                <label>分類</label>
+                <button
+                  type="button"
+                  className="picker-trigger"
+                  onClick={() => {
+                    setPickerSearch('')
+                    setPickerMode('category')
+                  }}
+                >
+                  <span>
+                    {orderedActiveCategories.length === 0
+                      ? '目前無可用分類（點此或前往分類頁新增）'
+                      : categoryDisplayMap.get(`${txType}::${category}`) || category || '請選擇分類'}
+                  </span>
+                  <span className="picker-trigger-arrow" aria-hidden="true">
+                    ›
+                  </span>
+                </button>
+              </div>
+            )}
+
+            <div className="row-2">
+              <div className="field">
+                <label>{txType === 'transfer' ? '轉出帳戶' : '帳戶'}</label>
+                <button
+                  type="button"
+                  className="picker-trigger"
+                  onClick={() => {
+                    setPickerSearch('')
+                    setPickerMode('account')
+                  }}
+                >
+                  <span>{accountNameMap.get(accountId) || '請選擇帳戶'}</span>
+                  <span className="picker-trigger-arrow" aria-hidden="true">
+                    ›
+                  </span>
+                </button>
+              </div>
+              {txType === 'transfer' ? (
+                <div className="field">
+                  <label>轉入帳戶</label>
+                  <button
+                    type="button"
+                    className="picker-trigger"
+                    onClick={() => {
+                      setPickerSearch('')
+                      setPickerMode('toAccount')
+                    }}
+                  >
+                    <span>{accountNameMap.get(toAccountId) || '請選擇轉入帳戶'}</span>
+                    <span className="picker-trigger-arrow" aria-hidden="true">
+                      ›
+                    </span>
+                  </button>
+                </div>
+              ) : (
+                <div className="field">
+                  <label htmlFor="date">日期</label>
+                  <input
+                    id="date"
+                    className="input"
+                    type="date"
+                    value={date}
+                    onChange={(e) => setDate(e.target.value)}
+                    required
+                  />
+                </div>
+              )}
+            </div>
+
+            {txType === 'transfer' && (
+              <div className="row-2">
+                <div className="field">
+                  <label htmlFor="date">日期</label>
+                  <input
+                    id="date"
+                    className="input"
+                    type="date"
+                    value={date}
+                    onChange={(e) => setDate(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="transfer-fee">手續費（選填）</label>
+                  <input
+                    id="transfer-fee"
+                    className="input"
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    step="any"
+                    placeholder="0"
+                    value={feeInput}
+                    onChange={(e) => setFeeInput(e.target.value)}
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="field">
+              <label htmlFor="note">備註（選填）</label>
+              <input
+                id="note"
+                className="input"
+                type="text"
+                maxLength={120}
+                placeholder="例如：午餐便當"
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+              />
+            </div>
+
+            <div className="row-2">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={busy}
+                onClick={() => {
+                  setAmountInput('')
+                  setFeeInput('')
+                  setNote('')
+                  setShowAddTxModal(false)
+                }}
+              >
+                取消
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={busy}>
+                {busy ? '處理中...' : '確定'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {pickerMode && (
         <div
           className="modal-backdrop"
@@ -2658,17 +2696,6 @@ function App() {
 
       <nav className="bottom-nav" aria-label="主導覽列">
         <div className="bottom-nav-inner">
-          <button
-            type="button"
-            className={`nav-btn ${tab === 'add' ? 'active' : ''}`}
-            onClick={() => handleSelectTab('add')}
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="9" />
-              <path d="M12 8v8M8 12h8" />
-            </svg>
-            <span>記帳</span>
-          </button>
           <button
             type="button"
             className={`nav-btn ${tab === 'list' ? 'active' : ''}`}
