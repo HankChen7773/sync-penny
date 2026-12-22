@@ -48,7 +48,7 @@ export interface RecurringRule {
   amount: number
   accountId: string
   toAccountId?: string
-  dayOfMonth: number
+  dayOfMonth: number | null
   note: string
   lastPostedMonth: string
   isActive: boolean

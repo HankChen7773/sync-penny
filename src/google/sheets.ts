@@ -732,7 +732,7 @@ export async function syncRecurringToSheet(
       rule.amount,
       rule.accountId,
       rule.toAccountId || '',
-      rule.dayOfMonth,
+      rule.dayOfMonth ?? '',
       rule.note || '',
       rule.lastPostedMonth || '',
       rule.isActive ? 'TRUE' : 'FALSE',
@@ -790,7 +790,12 @@ export async function fetchRecurringFromSheet(
           : rawType === '轉帳' || rawType === 'transfer'
             ? 'transfer'
             : 'expense'
-      const parsedDay = Math.min(31, Math.max(1, Math.floor(Number(row[6]) || 1)))
+      const rawDay = row[6]?.trim()
+      const parsedDayNum = rawDay ? Math.floor(Number(rawDay)) : NaN
+      const parsedDay =
+        Number.isFinite(parsedDayNum) && parsedDayNum >= 1 && parsedDayNum <= 31
+          ? parsedDayNum
+          : null
       return {
         id: row[0].trim(),
         txType,

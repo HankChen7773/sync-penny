@@ -327,6 +327,7 @@ function App() {
   const [showAddTxModal, setShowAddTxModal] = useState(false)
   const [showRecurringModal, setShowRecurringModal] = useState(false)
   const [showAddRecurringForm, setShowAddRecurringForm] = useState(false)
+  const [editingRecurringId, setEditingRecurringId] = useState<string | null>(null)
   const [recTxType, setRecTxType] = useState<TransactionType>('expense')
   const [recCategory, setRecCategory] = useState<string>(
     () => categoriesList.find((c) => c.txType === 'expense' && !c.isArchived)?.name || '餐飲',
@@ -339,7 +340,7 @@ function App() {
     const active = accounts.filter((a) => !a.isArchived)
     return active[1]?.id || active[0]?.id || ''
   })
-  const [recDayOfMonth, setRecDayOfMonth] = useState('1')
+  const [recDayOfMonth, setRecDayOfMonth] = useState('')
   const [recNote, setRecNote] = useState('')
   const recurringCheckInFlightRef = useRef(false)
   const startupRecurringDoneRef = useRef(false)
@@ -654,6 +655,7 @@ function App() {
 
       for (const rule of rulesList) {
         if (!rule.isActive) continue
+        if (!rule.dayOfMonth) continue
         if (rule.amount <= 0 || !rule.accountId) continue
         if (rule.txType === 'transfer' && (!rule.toAccountId || rule.toAccountId === rule.accountId)) {
           continue
@@ -1058,14 +1060,23 @@ function App() {
     return () => window.clearTimeout(timer)
   })
 
-  const handleAddRecurringRule = async (e: React.FormEvent) => {
+  const handleSaveRecurringRule = async (e: React.FormEvent) => {
     e.preventDefault()
     const parsedAmount = Number(recAmount)
     if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
       setNotice({ kind: 'error', text: '請輸入大於 0 的固定金額' })
       return
     }
-    const parsedDay = Math.min(31, Math.max(1, Math.floor(Number(recDayOfMonth) || 1)))
+    const trimmedDay = recDayOfMonth.trim()
+    let parsedDay: number | null = null
+    if (trimmedDay !== '') {
+      const dayNum = Math.floor(Number(trimmedDay))
+      if (!Number.isFinite(dayNum) || dayNum < 1 || dayNum > 31) {
+        setNotice({ kind: 'error', text: '每月入帳日需為 1 到 31 之間的整數，或留空僅手動觸發' })
+        return
+      }
+      parsedDay = dayNum
+    }
     const sourceAccId = recAccountId || activeAccounts[0]?.id || accounts[0]?.id || ''
     if (!sourceAccId) {
       setNotice({ kind: 'error', text: '請選擇帳戶' })
@@ -1089,22 +1100,42 @@ function App() {
           categoriesList.find((c) => c.txType === recTxType && !c.isArchived)?.name ||
           '其他'
 
-    const newRule: RecurringRule = {
-      id: generateRecurringId(),
-      txType: recTxType,
-      category: chosenCat,
-      amount: parsedAmount,
-      accountId: sourceAccId,
-      toAccountId: recTxType === 'transfer' ? recToAccountId : '',
-      dayOfMonth: parsedDay,
-      note: recNote.trim(),
-      lastPostedMonth: '',
-      isActive: true,
-    }
+    const isEditing = Boolean(editingRecurringId)
+    const nextRules: RecurringRule[] = isEditing
+      ? recurringRules.map((r) =>
+          r.id === editingRecurringId
+            ? {
+                ...r,
+                txType: recTxType,
+                category: chosenCat,
+                amount: parsedAmount,
+                accountId: sourceAccId,
+                toAccountId: recTxType === 'transfer' ? recToAccountId : '',
+                dayOfMonth: parsedDay,
+                note: recNote.trim(),
+              }
+            : r,
+        )
+      : [
+          ...recurringRules,
+          {
+            id: generateRecurringId(),
+            txType: recTxType,
+            category: chosenCat,
+            amount: parsedAmount,
+            accountId: sourceAccId,
+            toAccountId: recTxType === 'transfer' ? recToAccountId : '',
+            dayOfMonth: parsedDay,
+            note: recNote.trim(),
+            lastPostedMonth: '',
+            isActive: true,
+          },
+        ]
 
-    const nextRules = [...recurringRules, newRule]
     updateRecurringRules(nextRules)
+    setEditingRecurringId(null)
     setRecAmount('')
+    setRecDayOfMonth('')
     setRecNote('')
     setShowAddRecurringForm(false)
 
@@ -1136,10 +1167,84 @@ function App() {
     )
     setNotice({
       kind: 'success',
-      text:
-        recResult.postedCount > 0
-          ? `已新增固定收支規則，並立即自動補登本月紀錄！`
+      text: isEditing
+        ? recResult.postedCount > 0
+          ? '已更新固定收支規則，並立即自動補登本月紀錄！'
+          : '已更新固定收支規則！'
+        : recResult.postedCount > 0
+          ? '已新增固定收支規則，並立即自動補登本月紀錄！'
           : '已新增固定收支規則！',
+    })
+  }
+
+  const handleTriggerRecurringRule = async (rule: RecurringRule) => {
+    if (rule.amount <= 0 || !rule.accountId) {
+      setNotice({ kind: 'error', text: '此規則金額或帳戶無效，請先編輯修正' })
+      return
+    }
+    if (rule.txType === 'transfer' && (!rule.toAccountId || rule.toAccountId === rule.accountId)) {
+      setNotice({ kind: 'error', text: '此轉帳規則的轉入帳戶無效，請先編輯修正' })
+      return
+    }
+
+    const todayStr = getTodayDateString()
+    const currentMonth = todayStr.slice(0, 7)
+    const nowIso = new Date().toISOString()
+    const txKind: TxIdKind =
+      rule.txType === 'income' ? 'INC' : rule.txType === 'transfer' ? 'TRF' : 'EXP'
+    const newTx: Transaction = {
+      id: generateTransactionId(todayStr, txKind),
+      date: todayStr,
+      type: rule.txType,
+      category: rule.txType === 'transfer' ? '轉帳' : rule.category,
+      amount: rule.amount,
+      accountId: rule.accountId,
+      toAccountId: rule.txType === 'transfer' ? rule.toAccountId || '' : '',
+      note: rule.note ? `[固定] ${rule.note}` : '[固定收支]',
+      createdAt: nowIso,
+      relatedId: rule.id,
+      synced: false,
+    }
+
+    let nextTxs = [newTx, ...transactions]
+    const nextRules = recurringRules.map((r) =>
+      r.id === rule.id ? { ...r, lastPostedMonth: currentMonth } : r,
+    )
+    updateTransactions(nextTxs)
+    updateRecurringRules(nextRules)
+
+    let syncedToCloud = false
+    if (config.spreadsheetId.trim()) {
+      const activeSession = await ensureGoogleAuthSession()
+      if (activeSession) {
+        try {
+          await appendTransactionsToSheet(
+            activeSession.accessToken,
+            config.spreadsheetId.trim(),
+            config.sheetName.trim() || 'Transactions',
+            [newTx],
+          )
+          nextTxs = nextTxs.map((t) => (t.id === newTx.id ? { ...t, synced: true } : t))
+          updateTransactions(nextTxs)
+          await syncRecurringToSheet(
+            activeSession.accessToken,
+            config.spreadsheetId.trim(),
+            config.recurringSheetName?.trim() || 'Recurring',
+            nextRules,
+          )
+          syncedToCloud = true
+        } catch {
+          // 已保存於本地待同步
+        }
+      }
+    }
+
+    const title = rule.txType === 'transfer' ? '轉帳' : rule.category
+    setNotice({
+      kind: 'success',
+      text:
+        `已依今日 (${todayStr}) 登錄「${title}」$${rule.amount.toLocaleString()}` +
+        (syncedToCloud ? '並同步至 Google Sheet！' : '（已暫存於本機）'),
     })
   }
 
@@ -3324,6 +3429,7 @@ function App() {
                 type="button"
                 className="btn btn-primary btn-sm"
                 onClick={() => {
+                  setEditingRecurringId(null)
                   setShowAddRecurringForm(false)
                   setShowRecurringModal(true)
                 }}
@@ -3356,6 +3462,10 @@ function App() {
                       const defaultCat =
                         categoriesList.find((c) => c.txType === recTxType && !c.isArchived)?.name ||
                         ''
+                      setEditingRecurringId(null)
+                      setRecAmount('')
+                      setRecDayOfMonth('')
+                      setRecNote('')
                       setRecCategory(defaultCat)
                       setShowAddRecurringForm(true)
                     }}
@@ -3376,7 +3486,7 @@ function App() {
 
             {showAddRecurringForm && (
               <form
-                onSubmit={handleAddRecurringRule}
+                onSubmit={handleSaveRecurringRule}
                 style={{
                   display: 'flex',
                   flexDirection: 'column',
@@ -3387,6 +3497,9 @@ function App() {
                   border: '1px solid var(--border)',
                 }}
               >
+                <div style={{ fontSize: '0.84rem', fontWeight: 700, color: '#cbd5e1' }}>
+                  {editingRecurringId ? '編輯固定收支規則' : '新增固定收支規則'}
+                </div>
                 <div className="segmented">
                   {(['expense', 'income', 'transfer'] as TransactionType[]).map((t) => (
                     <button
@@ -3421,7 +3534,7 @@ function App() {
                     />
                   </div>
                   <div className="field">
-                    <label htmlFor="rec-day">每月入帳日 (1-31)</label>
+                    <label htmlFor="rec-day">每月入帳日（選填，1-31）</label>
                     <input
                       id="rec-day"
                       className="input"
@@ -3429,9 +3542,9 @@ function App() {
                       min="1"
                       max="31"
                       step="1"
+                      placeholder="留空則僅手動觸發"
                       value={recDayOfMonth}
                       onChange={(e) => setRecDayOfMonth(e.target.value)}
-                      required
                     />
                   </div>
                 </div>
@@ -3511,12 +3624,15 @@ function App() {
                   <button
                     type="button"
                     className="btn btn-secondary"
-                    onClick={() => setShowAddRecurringForm(false)}
+                    onClick={() => {
+                      setEditingRecurringId(null)
+                      setShowAddRecurringForm(false)
+                    }}
                   >
                     取消
                   </button>
                   <button type="submit" className="btn btn-primary" disabled={busy}>
-                    儲存規則
+                    {editingRecurringId ? '儲存變更' : '儲存規則'}
                   </button>
                 </div>
               </form>
@@ -3542,7 +3658,7 @@ function App() {
                           </span>
                         </div>
                         <div className="tx-meta">
-                          每月 {rule.dayOfMonth} 日
+                          {rule.dayOfMonth ? `每月 ${rule.dayOfMonth} 日` : '手動觸發'}
                           {rule.note ? ` · ${rule.note}` : ''}
                           {rule.lastPostedMonth ? ` · 上次入帳 ${rule.lastPostedMonth}` : ' · 尚未入帳'}
                         </div>
@@ -3552,7 +3668,34 @@ function App() {
                           {rule.txType === 'expense' ? '-' : rule.txType === 'income' ? '+' : '⇄ '}
                           ${rule.amount.toLocaleString()}
                         </span>
-                        <div style={{ display: 'flex', gap: '4px' }}>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: '4px' }}>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            style={{ padding: '4px 8px', fontSize: '0.72rem' }}
+                            disabled={busy}
+                            onClick={() => void handleTriggerRecurringRule(rule)}
+                          >
+                            立即記帳
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            style={{ padding: '4px 8px', fontSize: '0.72rem' }}
+                            onClick={() => {
+                              setEditingRecurringId(rule.id)
+                              setRecTxType(rule.txType)
+                              setRecCategory(rule.category)
+                              setRecAmount(String(rule.amount))
+                              setRecAccountId(rule.accountId)
+                              setRecToAccountId(rule.toAccountId || activeAccounts[0]?.id || '')
+                              setRecDayOfMonth(rule.dayOfMonth ? String(rule.dayOfMonth) : '')
+                              setRecNote(rule.note || '')
+                              setShowAddRecurringForm(true)
+                            }}
+                          >
+                            編輯
+                          </button>
                           <button
                             type="button"
                             className="btn btn-outline btn-sm"
