@@ -73,13 +73,18 @@ export function loadAccounts(): Account[] {
         acc.type === 'liability' || acc.polarity === 'liability' || legacyType === 'credit'
           ? 'liability'
           : 'asset'
+      const legacyParentId =
+        acc.legacyParentId || (acc as { parentId?: string }).parentId || ''
+      const kind =
+        acc.kind === 'virtual' || (!acc.kind && legacyParentId) ? 'virtual' : 'physical'
       return {
         id: acc.id || '',
         name: acc.name || '未命名帳戶',
-        parentId: acc.parentId || '',
+        kind,
+        legacyParentId,
         type: accType,
-        initialBalance: Number(acc.initialBalance) || 0,
-        currency: acc.currency || 'TWD',
+        initialBalance: kind === 'virtual' ? 0 : Number(acc.initialBalance) || 0,
+        currency: kind === 'virtual' ? '' : acc.currency || 'TWD',
         isArchived: Boolean(acc.isArchived),
         note: acc.note || '',
       }
@@ -259,7 +264,8 @@ export function migrateTransactionAccountRefs(
   const resolve = (accountId: string, virtualId?: string) => {
     if (virtualId) return { accountId, virtualAccountId: virtualId }
     const acc = byId.get(accountId)
-    if (acc?.parentId) return { accountId: acc.parentId, virtualAccountId: acc.id }
+    if (acc?.kind === 'virtual' && acc.legacyParentId)
+      return { accountId: acc.legacyParentId, virtualAccountId: acc.id }
     return { accountId, virtualAccountId: '' }
   }
   return transactions.map((tx) => {
@@ -285,7 +291,8 @@ export function migrateRecurringAccountRefs(
   const resolve = (accountId: string, virtualId?: string) => {
     if (virtualId) return { accountId, virtualAccountId: virtualId }
     const acc = byId.get(accountId)
-    if (acc?.parentId) return { accountId: acc.parentId, virtualAccountId: acc.id }
+    if (acc?.kind === 'virtual' && acc.legacyParentId)
+      return { accountId: acc.legacyParentId, virtualAccountId: acc.id }
     return { accountId, virtualAccountId: '' }
   }
   return rules.map((rule) => {

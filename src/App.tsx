@@ -266,13 +266,13 @@ function App() {
   )
   const [date, setDate] = useState<string>(getTodayDateString())
   const defaultPhysicalAccountId = (list: Account[]) =>
-    list.find((a) => !a.parentId && !a.isArchived && a.name === '現金錢包')?.id ||
-    list.find((a) => !a.parentId && !a.isArchived)?.id ||
+    list.find((a) => a.kind === 'physical' && !a.isArchived && a.name === '現金錢包')?.id ||
+    list.find((a) => a.kind === 'physical' && !a.isArchived)?.id ||
     ''
   const [accountId, setAccountId] = useState<string>(() => defaultPhysicalAccountId(accounts))
   const [virtualAccountId, setVirtualAccountId] = useState('')
   const [toAccountId, setToAccountId] = useState<string>(() => {
-    const active = accounts.filter((a) => !a.parentId && !a.isArchived)
+    const active = accounts.filter((a) => a.kind === 'physical' && !a.isArchived)
     return active.find((a) => a.id !== defaultPhysicalAccountId(accounts))?.id || active[0]?.id || ''
   })
   const [toVirtualAccountId, setToVirtualAccountId] = useState('')
@@ -325,37 +325,22 @@ function App() {
   )
   const activeAccounts = useMemo(() => accounts.filter((a) => !a.isArchived), [accounts])
   const parentAccounts = useMemo(
-    () => activeAccounts.filter((a) => !a.parentId),
+    () => activeAccounts.filter((a) => a.kind === 'physical'),
     [activeAccounts],
   )
   const physicalAccounts = parentAccounts
-  const virtualAccountsOf = (physicalId: string) =>
-    activeAccounts.filter((a) => a.parentId === physicalId)
+  const virtualAccounts = activeAccounts.filter((a) => a.kind === 'virtual')
+  const virtualAccountsOf = (_physicalId: string) => virtualAccounts
   const accountNameMap = useMemo(() => {
-    const rawMap = new Map(accounts.map((a) => [a.id, a]))
-    const displayMap = new Map<string, string>()
-    for (const acc of accounts) {
-      const parent = acc.parentId ? rawMap.get(acc.parentId) : undefined
-      displayMap.set(acc.id, parent ? `${parent.name} / ${acc.name}` : acc.name)
-    }
-    return displayMap
+    return new Map(accounts.map((a) => [a.id, a.name]))
   }, [accounts])
-  const orderedActiveAccounts = useMemo(() => {
-    const roots = activeAccounts.filter((a) => !a.parentId)
-    const result: Account[] = []
-    for (const root of roots) {
-      result.push(root)
-      for (const child of activeAccounts) {
-        if (child.parentId === root.id) result.push(child)
-      }
-    }
-    for (const acc of activeAccounts) {
-      if (acc.parentId && !roots.some((r) => r.id === acc.parentId)) {
-        result.push(acc)
-      }
-    }
-    return result
-  }, [activeAccounts])
+  const orderedActiveAccounts = useMemo(
+    () => [
+      ...activeAccounts.filter((a) => a.kind === 'physical'),
+      ...activeAccounts.filter((a) => a.kind === 'virtual'),
+    ],
+    [activeAccounts],
+  )
 
   const isAuthValid = Boolean(authSession)
   const isSheetConfigured = Boolean(config.spreadsheetId.trim())
@@ -490,7 +475,7 @@ function App() {
   const [recAccountId, setRecAccountId] = useState<string>(() => defaultPhysicalAccountId(accounts))
   const [recVirtualAccountId, setRecVirtualAccountId] = useState('')
   const [recToAccountId, setRecToAccountId] = useState<string>(() => {
-    const active = accounts.filter((a) => !a.parentId && !a.isArchived)
+    const active = accounts.filter((a) => a.kind === 'physical' && !a.isArchived)
     return active.find((a) => a.id !== defaultPhysicalAccountId(accounts))?.id || active[0]?.id || ''
   })
   const [recToVirtualAccountId, setRecToVirtualAccountId] = useState('')
@@ -516,7 +501,7 @@ function App() {
     setAmountInput('')
     setCategory(firstSelectableCategoryName(categoriesList, 'expense'))
     setDate(getTodayDateString())
-    const active = accounts.filter((a) => !a.parentId && !a.isArchived)
+    const active = accounts.filter((a) => a.kind === 'physical' && !a.isArchived)
     setAccountId(defaultPhysicalAccountId(accounts))
     setVirtualAccountId('')
     setToAccountId(active.find((a) => a.id !== defaultPhysicalAccountId(accounts))?.id || active[0]?.id || '')
@@ -542,7 +527,7 @@ function App() {
     setRecTxType('expense')
     setRecCategory(firstSelectableCategoryName(categoriesList, 'expense'))
     setRecAmount('')
-    const active = accounts.filter((a) => !a.parentId && !a.isArchived)
+    const active = accounts.filter((a) => a.kind === 'physical' && !a.isArchived)
     setRecAccountId(defaultPhysicalAccountId(accounts))
     setRecVirtualAccountId('')
     setRecToAccountId(active.find((a) => a.id !== defaultPhysicalAccountId(accounts))?.id || active[0]?.id || '')
@@ -673,7 +658,7 @@ function App() {
     if (listFilterAccountId) {
       const targetAcc = accounts.find((a) => a.id === listFilterAccountId)
       source = source.filter((tx) =>
-        targetAcc?.parentId
+        targetAcc?.kind === 'virtual'
           ? tx.virtualAccountId === targetAcc.id || tx.toVirtualAccountId === targetAcc.id
           : tx.accountId === listFilterAccountId ||
             (tx.type === 'transfer' && tx.toAccountId === listFilterAccountId),
@@ -741,7 +726,7 @@ function App() {
     const target = accounts.find((a) => a.id === detailAccountId)
     if (!target) return null
 
-    const isVirtual = Boolean(target.parentId)
+    const isVirtual = target.kind === 'virtual'
     const inScope = (physicalId: string, virtualId?: string) =>
       isVirtual ? virtualId === target.id : physicalId === target.id
     const periodPrefix =
@@ -1867,25 +1852,13 @@ function App() {
       showNotice({ kind: 'error', text: `請輸入${accKind === 'physical' ? '實體' : '虛擬'}帳戶名稱` })
       return
     }
-    const parentAcc =
-      accKind === 'virtual' ? physicalAccounts.find((p) => p.id === accParentId) : undefined
-    if (accKind === 'virtual' && !parentAcc) {
-      showNotice({ kind: 'error', text: '請選擇虛擬帳戶依附的實體帳戶' })
-      return
-    }
-    const duplicated = parentAcc
-      ? accounts.some(
-          (a) => a.parentId === parentAcc.id && a.name.trim().toLowerCase() === trimmedName.toLowerCase(),
-        )
-      : accounts.some(
-          (a) => !a.parentId && a.name.trim().toLowerCase() === trimmedName.toLowerCase(),
-        )
+    const duplicated = accounts.some(
+      (a) => a.kind === accKind && a.name.trim().toLowerCase() === trimmedName.toLowerCase(),
+    )
     if (duplicated) {
       showNotice({
         kind: 'error',
-        text: parentAcc
-          ? `「${parentAcc.name}」底下已有相同名稱的虛擬帳戶`
-          : '已有相同名稱的實體帳戶，實體帳戶不能重複建立',
+        text: `已有相同名稱的${accKind === 'physical' ? '實體' : '虛擬'}帳戶，不能重複建立`,
       })
       return
     }
@@ -1893,12 +1866,13 @@ function App() {
     const newAcc: Account = {
       id: generateAccountId(),
       name: trimmedName,
-      parentId: parentAcc ? parentAcc.id : '',
-      type: parentAcc ? parentAcc.type : accType,
-      // 起始金額只有實體帳戶特有，虛擬帳戶固定為零
-      initialBalance: parentAcc ? 0 : Number.isFinite(parsedInitial) ? parsedInitial : 0,
-      // 虛擬帳戶繼承實體帳戶幣別
-      currency: parentAcc ? parentAcc.currency || 'TWD' : accCurrency || 'TWD',
+      kind: accKind,
+      legacyParentId: '',
+      type: accKind === 'virtual' ? 'asset' : accType,
+      initialBalance:
+        accKind === 'virtual' ? 0 : Number.isFinite(parsedInitial) ? parsedInitial : 0,
+      // 虛擬帳戶無幣別，記帳時繼承該筆交易的實體帳戶幣別
+      currency: accKind === 'virtual' ? '' : accCurrency || 'TWD',
       isArchived: false,
       note: accNote.trim(),
     }
@@ -1909,7 +1883,7 @@ function App() {
     setShowAddAccountModal(false)
     await pushAccountsIfConnected(
       nextAccounts,
-      `已新增${parentAcc ? '虛擬' : '實體'}帳戶「${trimmedName}」`,
+      `已新增${accKind === 'virtual' ? '虛擬' : '實體'}帳戶「${trimmedName}」`,
     )
   }
 
@@ -2056,13 +2030,13 @@ function App() {
     const duplicated = accounts.some(
       (a) =>
         a.id !== target.id &&
-        (a.parentId || '') === (target.parentId || '') &&
+        a.kind === target.kind &&
         a.name.trim().toLowerCase() === trimmed.toLowerCase(),
     )
     if (duplicated) {
       showNotice({
         kind: 'error',
-        text: target.parentId ? '同一實體帳戶底下已有相同名稱的虛擬帳戶' : '已有相同名稱的實體帳戶',
+        text: `已有相同名稱的${target.kind === 'virtual' ? '虛擬' : '實體'}帳戶`,
       })
       return
     }
@@ -2410,7 +2384,7 @@ function App() {
               <option value="">全部帳戶</option>
               {orderedActiveAccounts.map((acc) => (
                 <option key={acc.id} value={acc.id}>
-                  {acc.parentId ? `↳ ${accountNameMap.get(acc.id)}` : acc.name}
+                  {acc.kind === 'virtual' ? `虛擬 · ${acc.name}` : acc.name}
                 </option>
               ))}
             </select>
@@ -2578,88 +2552,71 @@ function App() {
               </button>
             </div>
 
-            {accounts.filter((acc) => !acc.parentId && acc.type === accViewType).length === 0 ? (
+            {accounts.filter((acc) => acc.kind === 'physical' && acc.type === accViewType).length === 0 ? (
               <p className="helper">
                 目前還沒有{ACCOUNT_TYPE_LABELS[accViewType]}實體帳戶，點擊右上方 + 建立。
               </p>
             ) : (
             <div className="tx-list">
               {accounts
-                .filter((acc) => !acc.parentId && acc.type === accViewType)
-                .map((parent) => {
-                  const children = accounts.filter((c) => c.parentId === parent.id)
-                  const ownBalance = accountBalances.get(parent.id) ?? parent.initialBalance
-                  const childrenTotal = children.reduce(
-                    (sum, c) => sum + (accountBalances.get(c.id) ?? 0),
-                    0,
+                .filter((acc) => acc.kind === 'physical' && acc.type === accViewType)
+                .map((physical) => {
+                  const pairs = aggregates.pairTotals.filter(
+                    (pair) => pair.physicalId === physical.id && pair.virtualId,
                   )
-                  const physicalTotal = ownBalance
-                  const unallocated = physicalTotal - childrenTotal
-
+                  const allocated = pairs.reduce((sum, pair) => sum + pair.balance, 0)
+                  const physicalTotal = accountBalances.get(physical.id) ?? physical.initialBalance
+                  const unallocated = physicalTotal - allocated
+                  const openDetail = (id: string) => {
+                    setEditingAccId(null)
+                    setAccDetailPeriodMode('month')
+                    setAccDetailPeriodValue(todayLabelDate.slice(0, 7))
+                    setDetailAccountId(id)
+                  }
                   return (
-                    <div key={parent.id} className="account-group">
-                      <div
-                        className="account-group-main"
-                        onClick={() => {
-                          setEditingAccId(null)
-                          setAccDetailPeriodMode('month')
-                          setAccDetailPeriodValue(todayLabelDate.slice(0, 7))
-                          setDetailAccountId(parent.id)
-                        }}
-                      >
+                    <div key={physical.id} className="account-group">
+                      <div className="account-group-main" onClick={() => openDetail(physical.id)}>
                         <div className="tx-left" style={{ flex: 1 }}>
                           <div className="tx-title">
-                            <span>{parent.name}</span>
-                            <span
-                              className={`badge ${parent.type === 'liability' ? 'pending' : 'synced'}`}
-                            >
-                              {ACCOUNT_TYPE_LABELS[parent.type]}
+                            <span>{physical.name}</span>
+                            <span className={`badge ${physical.type === 'liability' ? 'pending' : 'synced'}`}>
+                              {ACCOUNT_TYPE_LABELS[physical.type]}
                             </span>
-                            {parent.isArchived && <span className="badge pending">已封存</span>}
+                            {physical.isArchived && <span className="badge pending">已封存</span>}
                           </div>
                           <div className="tx-meta">
-                            {children.length > 0
-                              ? `未分配 ${formatMoney(unallocated, parent.currency)} · ${children.length} 個虛擬帳戶 · ${parent.currency}`
-                              : `起始金額 ${formatMoney(parent.initialBalance, parent.currency)} · ${parent.currency}`}
-                            {parent.note ? ` · ${parent.note}` : ''}
+                            {pairs.length > 0
+                              ? `未分配 ${formatMoney(unallocated, physical.currency)} · 依標籤分配至 ${pairs.length} 個虛擬帳戶 · ${physical.currency}`
+                              : `起始金額 ${formatMoney(physical.initialBalance, physical.currency)} · ${physical.currency}`}
+                            {physical.note ? ` · ${physical.note}` : ''}
                           </div>
                         </div>
                         <span className={`tx-amount ${physicalTotal < 0 ? 'expense' : 'income'}`}>
-                          {formatMoney(physicalTotal, parent.currency)}
+                          {formatMoney(physicalTotal, physical.currency)}
                         </span>
                       </div>
-
-                      {children.length > 0 && (
+                      {pairs.length > 0 && (
                         <div className="account-group-children">
-                          {children.map((child) => {
-                            const childBal = accountBalances.get(child.id) ?? 0
-                            return (
-                              <div
-                                key={child.id}
-                                className="account-sub-row"
-                                onClick={() => {
-                                  setEditingAccId(null)
-                                  setAccDetailPeriodMode('month')
-                                  setAccDetailPeriodValue(todayLabelDate.slice(0, 7))
-                                  setDetailAccountId(child.id)
-                                }}
-                              >
-                                <div className="tx-left" style={{ flex: 1 }}>
-                                  <div className="tx-title">
-                                    <span>{child.name}</span>
-                                    {child.isArchived && <span className="badge pending">已封存</span>}
-                                  </div>
-                                  <div className="tx-meta">
-                                    虛擬帳戶 · {parent.currency}
-                                    {child.note ? ` · ${child.note}` : ''}
-                                  </div>
+                          {pairs.map((pair) => (
+                            <div
+                              key={`${pair.virtualId}::${pair.currency}`}
+                              className="account-sub-row"
+                              onClick={() => openDetail(pair.virtualId)}
+                            >
+                              <div className="tx-left" style={{ flex: 1 }}>
+                                <div className="tx-title">
+                                  <span>{accountsById.get(pair.virtualId)?.name || pair.virtualId}</span>
+                                  {accountsById.get(pair.virtualId)?.isArchived && (
+                                    <span className="badge pending">已封存</span>
+                                  )}
                                 </div>
-                                <span className={`tx-amount ${childBal < 0 ? 'expense' : 'income'}`}>
-                                  {formatMoney(childBal, parent.currency)}
-                                </span>
+                                <div className="tx-meta">虛擬帳戶標籤 · {pair.count} 筆</div>
                               </div>
-                            )
-                          })}
+                              <span className={`tx-amount ${pair.balance < 0 ? 'expense' : 'income'}`}>
+                                {formatMoney(pair.balance, pair.currency)}
+                              </span>
+                            </div>
+                          ))}
                         </div>
                       )}
                     </div>
@@ -2670,66 +2627,79 @@ function App() {
           </section>
 
           <section className="card">
-            <h2 className="card-title">虛擬帳戶總額（跨實體帳戶）</h2>
+            <h2 className="card-title">虛擬帳戶（跨實體帳戶總額）</h2>
             {(() => {
-              const virtuals = accounts.filter((a) => a.parentId)
+              const virtuals = accounts.filter((a) => a.kind === 'virtual')
               if (virtuals.length === 0) return <p className="helper">尚無虛擬帳戶。</p>
-              const groups = new Map<string, Account[]>()
-              for (const v of virtuals) {
-                const parent = accountsById.get(v.parentId || '')
-                const key = `${v.name}::${parent?.currency || v.currency || 'TWD'}`
-                groups.set(key, [...(groups.get(key) || []), v])
+              const openDetail = (id: string) => {
+                setEditingAccId(null)
+                setAccDetailPeriodMode('month')
+                setAccDetailPeriodValue(todayLabelDate.slice(0, 7))
+                setDetailAccountId(id)
               }
               return (
                 <div className="tx-list">
-                  {Array.from(groups.entries()).map(([key, items]) => {
-                    const [name, currency] = key.split('::')
-                    const total = items.reduce(
-                      (sum, v) => sum + (accountBalances.get(v.id) ?? 0),
-                      0,
+                  {virtuals.map((virtual) => {
+                    const pairs = aggregates.pairTotals.filter(
+                      (pair) => pair.virtualId === virtual.id,
                     )
+                    const currencies = Array.from(new Set(pairs.map((pair) => pair.currency)))
                     return (
-                      <div key={key} className="account-group">
-                        <div className="account-group-main">
+                      <div key={virtual.id} className="account-group">
+                        <div className="account-group-main" onClick={() => openDetail(virtual.id)}>
                           <div className="tx-left" style={{ flex: 1 }}>
                             <div className="tx-title">
-                              <span>{name}</span>
-                              <span className="badge">{currency}</span>
+                              <span>{virtual.name}</span>
+                              {virtual.isArchived && <span className="badge pending">已封存</span>}
                             </div>
                             <div className="tx-meta">
-                              分布於 {items.length} 個實體帳戶
+                              {pairs.length > 0
+                                ? `分布於 ${pairs.length} 個實體帳戶${virtual.note ? ` · ${virtual.note}` : ''}`
+                                : `尚無交易標籤${virtual.note ? ` · ${virtual.note}` : ''}`}
                             </div>
                           </div>
-                          <span className={`tx-amount ${total < 0 ? 'expense' : 'income'}`}>
-                            {formatMoney(total, currency)}
+                          <span style={{ textAlign: 'right' }}>
+                            {currencies.length === 0 ? (
+                              <span className="tx-amount income">{formatMoney(0, 'TWD')}</span>
+                            ) : (
+                              currencies.map((currency) => {
+                                const total = pairs
+                                  .filter((pair) => pair.currency === currency)
+                                  .reduce((sum, pair) => sum + pair.balance, 0)
+                                return (
+                                  <span
+                                    key={currency}
+                                    className={`tx-amount ${total < 0 ? 'expense' : 'income'}`}
+                                    style={{ display: 'block' }}
+                                  >
+                                    {formatMoney(total, currency)}
+                                  </span>
+                                )
+                              })
+                            )}
                           </span>
                         </div>
-                        <div className="account-group-children">
-                          {items.map((v) => (
-                            <div
-                              key={v.id}
-                              className="account-sub-row"
-                              onClick={() => {
-                                setEditingAccId(null)
-                                setAccDetailPeriodMode('month')
-                                setAccDetailPeriodValue(todayLabelDate.slice(0, 7))
-                                setDetailAccountId(v.id)
-                              }}
-                            >
-                              <div className="tx-left" style={{ flex: 1 }}>
-                                <div className="tx-title">
-                                  <span>{accountsById.get(v.parentId || '')?.name || ''}</span>
-                                  {v.isArchived && <span className="badge pending">已封存</span>}
-                                </div>
-                              </div>
-                              <span
-                                className={`tx-amount ${(accountBalances.get(v.id) ?? 0) < 0 ? 'expense' : 'income'}`}
+                        {pairs.length > 0 && (
+                          <div className="account-group-children">
+                            {pairs.map((pair) => (
+                              <div
+                                key={`${pair.physicalId}::${pair.currency}`}
+                                className="account-sub-row"
+                                onClick={() => openDetail(virtual.id)}
                               >
-                                {formatMoney(accountBalances.get(v.id) ?? 0, currency)}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
+                                <div className="tx-left" style={{ flex: 1 }}>
+                                  <div className="tx-title">
+                                    <span>{accountsById.get(pair.physicalId)?.name || pair.physicalId}</span>
+                                  </div>
+                                  <div className="tx-meta">{pair.count} 筆交易標籤</div>
+                                </div>
+                                <span className={`tx-amount ${pair.balance < 0 ? 'expense' : 'income'}`}>
+                                  {formatMoney(pair.balance, pair.currency)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     )
                   })}
@@ -2942,25 +2912,9 @@ function App() {
               </div>
             )}
             {accKind === 'virtual' && (
-              <div className="field">
-                <label htmlFor="acc-parent">依附實體帳戶</label>
-                <select
-                  id="acc-parent"
-                  className="select"
-                  value={accParentId}
-                  onChange={(e) => setAccParentId(e.target.value)}
-                >
-                  {physicalAccounts.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-                <span className="helper">
-                  虛擬帳戶起始金額固定為零，幣別繼承實體帳戶（
-                  {physicalAccounts.find((p) => p.id === accParentId)?.currency || 'TWD'}）
-                </span>
-              </div>
+              <p className="helper">
+                虛擬帳戶與實體帳戶無從屬關係，記帳時以標籤方式配對統計；起始金額固定為零，幣別繼承該筆交易的實體帳戶。
+              </p>
             )}
             <div className="field">
               <label htmlFor="acc-name">{accKind === 'physical' ? '實體帳戶' : '虛擬帳戶'}</label>
@@ -3225,8 +3179,8 @@ function App() {
                   />
                 </div>
                 <p className="helper">
-                  {selectedAccountDetails.account.parentId
-                    ? `虛擬帳戶 · 幣別繼承實體帳戶（${accountsById.get(selectedAccountDetails.account.parentId)?.currency || 'TWD'}）· 起始金額固定為零`
+                  {selectedAccountDetails.account.kind === 'virtual'
+                    ? '虛擬帳戶 · 與實體帳戶無從屬關係，依交易標籤統計 · 幣別繼承各筆交易的實體帳戶 · 起始金額固定為零'
                     : `實體帳戶 · 幣別：${selectedAccountDetails.account.currency || 'TWD'} · 起始金額：${formatMoney(selectedAccountDetails.account.initialBalance, selectedAccountDetails.account.currency)}（建立後不可變更）`}
                 </p>
                 <div className="row-2">
@@ -3325,8 +3279,8 @@ function App() {
               區間合計：
               {formatMoney(
                 selectedAccountDetails.periodNet,
-                selectedAccountDetails.account.parentId
-                  ? accountsById.get(selectedAccountDetails.account.parentId)?.currency
+                selectedAccountDetails.account.kind === 'virtual'
+                  ? 'TWD'
                   : selectedAccountDetails.account.currency,
               )}
               {selectedAccountDetails.account.note
@@ -3342,7 +3296,7 @@ function App() {
                   {selectedAccountDetails.items.map((tx) => {
                     const detailAcc = selectedAccountDetails.account
                     const inDetailScope = (physicalId: string, virtualId?: string) =>
-                      detailAcc.parentId ? virtualId === detailAcc.id : physicalId === detailAcc.id
+                      detailAcc.kind === 'virtual' ? virtualId === detailAcc.id : physicalId === detailAcc.id
                     const isIncomingTransfer =
                       tx.type === 'transfer' &&
                       Boolean(
@@ -3719,7 +3673,7 @@ function App() {
             <div className="row-2">
               <div className="field">
                 <label htmlFor="edit-tx-account">{editingTx.type === 'transfer' ? '轉出實體帳戶' : '實體帳戶'}</label>
-                <select id="edit-tx-account" className="select" value={editTxAccountId} onChange={(e) => { setEditTxAccountId(e.target.value); setEditTxVirtualAccountId('') }}>
+                <select id="edit-tx-account" className="select" value={editTxAccountId} onChange={(e) => setEditTxAccountId(e.target.value)}>
                   {physicalAccounts.map((acc) => (<option key={acc.id} value={acc.id}>{acc.name}</option>))}
                 </select>
               </div>
@@ -3735,7 +3689,7 @@ function App() {
               <div className="row-2">
                 <div className="field">
                   <label htmlFor="edit-tx-to-account">轉入實體帳戶</label>
-                  <select id="edit-tx-to-account" className="select" value={editTxToAccountId} onChange={(e) => { setEditTxToAccountId(e.target.value); setEditTxToVirtualAccountId('') }}>
+                  <select id="edit-tx-to-account" className="select" value={editTxToAccountId} onChange={(e) => setEditTxToAccountId(e.target.value)}>
                     {physicalAccounts.map((acc) => (<option key={acc.id} value={acc.id}>{acc.name}</option>))}
                   </select>
                 </div>
@@ -3927,7 +3881,7 @@ function App() {
                   className="picker-trigger"
                   onClick={() => { setPickerSearch(''); setPickerMode('virtualAccount') }}
                 >
-                  <span>{virtualAccountId ? accountNameMap.get(virtualAccountId)?.split(' / ')[1] || accountNameMap.get(virtualAccountId) : '無'}</span>
+                  <span>{virtualAccountId ? accountNameMap.get(virtualAccountId) : '無'}</span>
                   <span className="picker-trigger-arrow" aria-hidden="true">›</span>
                 </button>
               </div>
@@ -3952,7 +3906,7 @@ function App() {
                     className="picker-trigger"
                     onClick={() => { setPickerSearch(''); setPickerMode('toVirtualAccount') }}
                   >
-                    <span>{toVirtualAccountId ? accountNameMap.get(toVirtualAccountId)?.split(' / ')[1] || accountNameMap.get(toVirtualAccountId) : '無'}</span>
+                    <span>{toVirtualAccountId ? accountNameMap.get(toVirtualAccountId) : '無'}</span>
                     <span className="picker-trigger-arrow" aria-hidden="true">›</span>
                   </button>
                 </div>
@@ -4194,9 +4148,12 @@ function App() {
                             : accountId
                     const isSelected = currentId === acc.id
                     const bal = accountBalances.get(acc.id) ?? 0
-                    const currency = acc.parentId
-                      ? accountsById.get(acc.parentId)?.currency || acc.currency
-                      : acc.currency
+                    const currency =
+                      acc.kind === 'virtual'
+                        ? accountsById.get(
+                            pickerMode === 'toVirtualAccount' ? toAccountId : accountId,
+                          )?.currency || 'TWD'
+                        : acc.currency
                     return (
                       <button
                         key={acc.id}
@@ -4205,21 +4162,19 @@ function App() {
                         onClick={() => {
                           if (pickerMode === 'toAccount') {
                             setToAccountId(acc.id)
-                            setToVirtualAccountId('')
                           } else if (pickerMode === 'virtualAccount') {
                             setVirtualAccountId(acc.id)
                           } else if (pickerMode === 'toVirtualAccount') {
                             setToVirtualAccountId(acc.id)
                           } else {
                             setAccountId(acc.id)
-                            setVirtualAccountId('')
                           }
                           setPickerMode(null)
                         }}
                       >
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
                           <span>{acc.name}</span>
-                          {!acc.parentId && (
+                          {acc.kind === 'physical' && (
                             <span className="badge synced">{ACCOUNT_TYPE_LABELS[acc.type]}</span>
                           )}
                           <span className="badge">{currency || 'TWD'}</span>
@@ -4585,7 +4540,7 @@ function App() {
                 <div className="row-2">
                   <div className="field">
                     <label htmlFor="rec-account">{recTxType === 'transfer' ? '轉出實體帳戶' : '實體帳戶'}</label>
-                    <select id="rec-account" className="select" value={recAccountId} onChange={(e) => { setRecAccountId(e.target.value); setRecVirtualAccountId('') }}>
+                    <select id="rec-account" className="select" value={recAccountId} onChange={(e) => setRecAccountId(e.target.value)}>
                       {physicalAccounts.map((acc) => (<option key={acc.id} value={acc.id}>{acc.name}</option>))}
                     </select>
                   </div>
@@ -4601,7 +4556,7 @@ function App() {
                   <div className="row-2">
                     <div className="field">
                       <label htmlFor="rec-to-account">轉入實體帳戶</label>
-                      <select id="rec-to-account" className="select" value={recToAccountId} onChange={(e) => { setRecToAccountId(e.target.value); setRecToVirtualAccountId('') }}>
+                      <select id="rec-to-account" className="select" value={recToAccountId} onChange={(e) => setRecToAccountId(e.target.value)}>
                         {physicalAccounts.map((acc) => (<option key={acc.id} value={acc.id}>{acc.name}</option>))}
                       </select>
                     </div>

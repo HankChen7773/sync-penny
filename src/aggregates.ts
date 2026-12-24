@@ -24,6 +24,15 @@ export interface CategoryTotal {
   count: number
 }
 
+export interface AccountPairTotal {
+  physicalId: string
+  /** 空字串 = 無虛擬帳戶（未分配） */
+  virtualId: string
+  currency: string
+  balance: number
+  count: number
+}
+
 export interface Aggregates {
   /** 每個帳戶的目前餘額（期初 + 交易），轉帳以匯率換算轉入金額 */
   accountBalances: Map<string, number>
@@ -31,6 +40,12 @@ export interface Aggregates {
   byCurrency: CurrencySummary[]
   /** 分類總額（依類型+分類+幣別） */
   categoryTotals: CategoryTotal[]
+  /**
+   * 實體×虛擬配對統計：依交易上的實體/虛擬標籤彙總。
+   * 虛擬帳戶跨實體總額 = 同 virtualId 各列加總（同幣別）；
+   * 實體帳戶底下的虛擬分配 = 同 physicalId 各列。
+   */
+  pairTotals: AccountPairTotal[]
 }
 
 export function txCurrency(tx: Transaction, accountsById: Map<string, Account>): string {
@@ -50,12 +65,34 @@ export function computeAggregates(
 ): Aggregates {
   const accountsById = new Map(accounts.map((a) => [a.id, a]))
   const accountBalances = new Map<string, number>()
-  for (const acc of accounts) accountBalances.set(acc.id, acc.parentId ? 0 : acc.initialBalance)
+  for (const acc of accounts)
+    accountBalances.set(acc.id, acc.kind === 'virtual' ? 0 : acc.initialBalance)
 
   const categoryMap = new Map<string, CategoryTotal>()
+  const pairMap = new Map<string, AccountPairTotal>()
+  const addPair = (physicalId: string, virtualId: string, delta: number, currency: string) => {
+    if (!physicalId) return
+    const key = `${physicalId}::${virtualId}::${currency}`
+    const entry = pairMap.get(key)
+    if (entry) {
+      entry.balance += delta
+      entry.count += 1
+    } else {
+      pairMap.set(key, { physicalId, virtualId, currency, balance: delta, count: 1 })
+    }
+  }
 
   for (const tx of transactions) {
     if (tx.type === 'transfer') {
+      addPair(tx.accountId, tx.virtualAccountId || '', -tx.amount, txCurrency(tx, accountsById))
+      if (tx.toAccountId) {
+        addPair(
+          tx.toAccountId,
+          tx.toVirtualAccountId || '',
+          txToAmount(tx),
+          tx.toCurrency || accountsById.get(tx.toAccountId)?.currency || 'TWD',
+        )
+      }
       accountBalances.set(tx.accountId, (accountBalances.get(tx.accountId) ?? 0) - tx.amount)
       if (tx.virtualAccountId) {
         accountBalances.set(
@@ -77,6 +114,7 @@ export function computeAggregates(
       }
     } else {
       const delta = tx.type === 'income' ? tx.amount : -tx.amount
+      addPair(tx.accountId, tx.virtualAccountId || '', delta, txCurrency(tx, accountsById))
       accountBalances.set(tx.accountId, (accountBalances.get(tx.accountId) ?? 0) + delta)
       if (tx.virtualAccountId) {
         accountBalances.set(
@@ -104,7 +142,7 @@ export function computeAggregates(
 
   const currencyMap = new Map<string, CurrencySummary>()
   for (const acc of accounts) {
-    if (acc.isArchived || acc.parentId) continue // 淨資產只算實體帳戶，虛擬帳戶是分配檢視
+    if (acc.isArchived || acc.kind === 'virtual') continue // 淨資產只算實體帳戶，虛擬是標籤統計
     const currency = acc.currency || 'TWD'
     let entry = currencyMap.get(currency)
     if (!entry) {
@@ -126,5 +164,9 @@ export function computeAggregates(
     (a, b) => a.txType.localeCompare(b.txType) || b.total - a.total,
   )
 
-  return { accountBalances, byCurrency, categoryTotals }
+  const pairTotals = Array.from(pairMap.values()).sort(
+    (a, b) =>
+      a.physicalId.localeCompare(b.physicalId) || b.balance - a.balance,
+  )
+  return { accountBalances, byCurrency, categoryTotals, pairTotals }
 }

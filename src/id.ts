@@ -52,6 +52,7 @@ export function createDefaultAccounts(): Account[] {
     {
       id: generateAccountId(),
       name: '現金錢包',
+      kind: 'physical',
       type: 'asset',
       initialBalance: 0,
       currency: 'TWD',

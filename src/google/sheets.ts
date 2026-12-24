@@ -34,12 +34,13 @@ export const SHEET_HEADERS = [
 export const ACCOUNT_HEADERS = [
   'ID',
   '帳戶名稱',
-  '依附實體帳戶',
+  '帳戶類別',
   '帳戶類型',
   '起始金額',
   '幣別',
   '封存',
   '備註',
+  '舊依附實體帳戶ID',
 ]
 
 export const CATEGORY_HEADERS = [
@@ -317,16 +318,17 @@ export async function syncAccountsToSheet(
     ...accounts.map((acc) => [
       acc.id,
       acc.name,
-      acc.parentId || '',
+      acc.kind === 'virtual' ? '虛擬' : '實體',
       acc.type === 'liability' ? '負債' : '資產',
-      acc.parentId ? 0 : acc.initialBalance,
-      acc.currency,
+      acc.kind === 'virtual' ? 0 : acc.initialBalance,
+      acc.kind === 'virtual' ? '' : acc.currency,
       acc.isArchived ? 'TRUE' : 'FALSE',
       acc.note,
+      acc.legacyParentId || '',
     ]),
   ]
 
-  const range = `${accountsSheetName}!A1:H${rows.length}`
+  const range = `${accountsSheetName}!A1:I${rows.length}`
   await parseGoogleResponse(
     await fetch(
       `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
@@ -382,13 +384,18 @@ export async function fetchAccountsFromSheet(
       if (isTypeMarker(row[3])) {
         // 偵測新 8 欄 (col 4 為數字期初餘額) 或舊 9 欄 (col 4 為 cash/bank/credit)
         const isNineCol = row[4] === 'cash' || row[4] === 'bank' || row[4] === 'ewallet' || row[4] === 'credit'
+        const kindCell = row[2]?.trim() || ''
+        const isVirtual = kindCell === '虛擬' || (kindCell !== '' && kindCell !== '實體')
         return {
           id: row[0].trim(),
           name: row[1]?.trim() || '未命名帳戶',
-          parentId: row[2]?.trim() || '',
+          kind: isVirtual ? 'virtual' : 'physical',
+          legacyParentId:
+            row[8]?.trim() ||
+            (kindCell !== '虛擬' && kindCell !== '實體' ? kindCell : ''),
           type: parseTypeMarker(row[3]),
-          initialBalance: Number(isNineCol ? row[5] : row[4]) || 0,
-          currency: (isNineCol ? row[6] : row[5])?.trim() || 'TWD',
+          initialBalance: isVirtual ? 0 : Number(isNineCol ? row[5] : row[4]) || 0,
+          currency: isVirtual ? '' : (isNineCol ? row[6] : row[5])?.trim() || 'TWD',
           isArchived: String(isNineCol ? row[7] : row[6]).toUpperCase() === 'TRUE',
           note: (isNineCol ? row[8] : row[7]) || '',
         }
@@ -405,7 +412,8 @@ export async function fetchAccountsFromSheet(
       return {
         id: row[0].trim(),
         name: row[1]?.trim() || '未命名帳戶',
-        parentId: '',
+        kind: 'physical',
+        legacyParentId: '',
         type,
         initialBalance: Number(hasPolarityCol ? row[4] : row[3]) || 0,
         currency: (hasPolarityCol ? row[5] : row[4])?.trim() || 'TWD',
@@ -921,16 +929,56 @@ export async function syncSummaryToSheet(
     ['幣別彙總', '幣別', '資產', '負債', '淨資產'],
     ...aggregates.byCurrency.map((c) => ['', c.currency, c.assets, c.liabilities, c.netWorth]),
     [],
-    ['帳戶餘額', '帳戶ID', '帳戶名稱', '上層帳戶ID', '類型', '幣別', '餘額', '封存'],
+    ['帳戶餘額', '帳戶ID', '帳戶名稱', '帳戶類別', '類型', '幣別', '餘額', '封存'],
     ...accounts.map((acc) => [
       '',
       acc.id,
       acc.name,
-      acc.parentId || '',
-      acc.type === 'liability' ? '負債' : '資產',
-      acc.currency || 'TWD',
-      aggregates.accountBalances.get(acc.id) ?? acc.initialBalance,
+      acc.kind === 'virtual' ? '虛擬' : '實體',
+      acc.kind === 'virtual' ? '' : acc.type === 'liability' ? '負債' : '資產',
+      acc.kind === 'virtual' ? '依交易實體帳戶' : acc.currency || 'TWD',
+      aggregates.accountBalances.get(acc.id) ?? 0,
       acc.isArchived ? 'TRUE' : 'FALSE',
+    ]),
+    [],
+    ['虛擬帳戶總額（跨實體，依交易標籤）', '虛擬帳戶ID', '虛擬帳戶', '幣別', '餘額', '筆數'],
+    ...(() => {
+      const totals = new Map<string, { name: string; currency: string; balance: number; count: number }>()
+      for (const pair of aggregates.pairTotals) {
+        if (!pair.virtualId) continue
+        const key = `${pair.virtualId}::${pair.currency}`
+        const entry = totals.get(key) || {
+          name: accounts.find((a) => a.id === pair.virtualId)?.name || pair.virtualId,
+          currency: pair.currency,
+          balance: 0,
+          count: 0,
+        }
+        entry.balance += pair.balance
+        entry.count += pair.count
+        totals.set(key, entry)
+      }
+      return Array.from(totals.entries()).map(([key, t]) => [
+        '',
+        key.split('::')[0],
+        t.name,
+        t.currency,
+        t.balance,
+        t.count,
+      ])
+    })(),
+    [],
+    ['實體×虛擬分配（依交易標籤）', '實體帳戶ID', '實體帳戶', '虛擬帳戶ID', '虛擬帳戶', '幣別', '餘額', '筆數'],
+    ...aggregates.pairTotals.map((pair) => [
+      '',
+      pair.physicalId,
+      accounts.find((a) => a.id === pair.physicalId)?.name || pair.physicalId,
+      pair.virtualId,
+      pair.virtualId
+        ? accounts.find((a) => a.id === pair.virtualId)?.name || pair.virtualId
+        : '無（未分配）',
+      pair.currency,
+      pair.balance,
+      pair.count,
     ]),
     [],
     ['分類總額', '類型', '分類', '幣別', '總額', '筆數'],

@@ -2,11 +2,15 @@ export type TransactionType = 'expense' | 'income' | 'transfer'
 
 export type AccountType = 'asset' | 'liability'
 
+export type AccountKind = 'physical' | 'virtual'
+
 export interface Account {
   id: string
   name: string
-  /** 空 = 實體帳戶；有值 = 虛擬帳戶，依附於該實體帳戶 */
-  parentId?: string
+  /** 實體與虛擬帳戶彼此獨立、無從屬關係；統計靠交易上的實體/虛擬標籤 */
+  kind: AccountKind
+  /** 舊模型虛擬帳戶曾依附的實體帳戶，僅供舊交易遷移，不代表從屬 */
+  legacyParentId?: string
   type: AccountType
   initialBalance: number
   currency: string
@@ -132,6 +136,7 @@ export const DEFAULT_ACCOUNTS: Account[] = [
   {
     id: 'ACC-CASH',
     name: '現金錢包',
+    kind: 'physical',
     type: 'asset',
     initialBalance: 0,
     currency: 'TWD',
