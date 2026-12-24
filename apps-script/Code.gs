@@ -258,7 +258,8 @@ function extractTotalPages(data) {
 
 function normalizeInvoice(raw, period) {
   var seller = raw.seller || raw.store || {};
-  var issued = String(pick(raw, ['issued_at', 'issue_time', 'invoice_time', 'datetime', 'date', 'inv_date', '開立時間']) || '');
+  if (typeof seller === 'string') seller = { name: seller };
+  var issued = String(pick(raw, ['invoice_datetime', 'issued_at', 'issue_time', 'invoice_time', 'datetime', 'date', 'inv_date', '開立時間']) || '');
   var date = issued.slice(0, 10).replace(/\//g, '-');
   var time = issued.length > 11 ? issued.slice(11, 19) : '';
   var itemsRaw = raw.items || raw.details || raw.products || [];
@@ -266,9 +267,9 @@ function normalizeInvoice(raw, period) {
   if (Array.isArray(itemsRaw)) {
     itemsText = itemsRaw.map(function (it) {
       if (typeof it === 'string') return it;
-      var name = pick(it, ['name', 'item_name', 'description', '品名']);
-      var qty = pick(it, ['quantity', 'qty', 'count', '數量']);
-      var subtotal = pick(it, ['subtotal', 'amount', 'total', '小計']);
+      var name = pick(it, ['name', 'item_name', 'description', 'title', '品名']);
+      var qty = pick(it, ['quantity', 'qty', 'count', 'amount_quantity', '數量']);
+      var subtotal = pick(it, ['subtotal', 'amount', 'total', 'price', '小計']);
       var s = String(name || '');
       if (qty) s += ' x' + qty;
       if (subtotal) s += ' $' + subtotal;
@@ -281,14 +282,14 @@ function normalizeInvoice(raw, period) {
     date: date,
     time: time,
     period: period,
-    amount: Number(pick(raw, ['amount', 'total_amount', 'total', '金額'])) || 0,
+    amount: Number(pick(raw, ['price', 'local_price', 'amount', 'total_amount', 'total', '金額'])) || 0,
     currency: String(pick(raw, ['currency', '幣別']) || 'TWD'),
-    sellerTaxId: String(pick(seller, ['tax_id', 'ban', '統編']) || pick(raw, ['seller_tax_id', 'seller_ban']) || ''),
-    sellerName: String(pick(seller, ['name', 'store_name', '店名']) || pick(raw, ['seller_name', 'store_name', '店家']) || ''),
-    sellerCategory: String(pick(seller, ['category', '分類']) || pick(raw, ['seller_category']) || ''),
+    sellerTaxId: String(pick(seller, ['tax_id', 'ban', 'business_number', 'seller_tax_id', '統編']) || pick(raw, ['seller_tax_id', 'seller_ban']) || ''),
+    sellerName: String(pick(seller, ['name', 'store_name', 'seller_name', 'title', '店名']) || pick(raw, ['seller_name', 'store_name', '店家']) || ''),
+    sellerCategory: String(pick(seller, ['category', 'category_name', '分類']) || pick(raw, ['seller_category']) || ''),
     items: itemsText,
-    prizeStatus: String(pick(prize, ['status', 'result']) || pick(raw, ['prize_status', 'winning_status', '中獎狀態']) || ''),
-    prizeAmount: Number(pick(prize, ['amount', 'prize_amount']) || pick(raw, ['prize_amount', 'winning_amount', '中獎金額'])) || 0,
+    prizeStatus: String(pick(raw, ['winning_status', 'prize_status', '中獎狀態']) || pick(prize, ['status', 'result']) || ''),
+    prizeAmount: Number(pick(raw, ['winning_amount', 'prize_amount', '中獎金額']) || pick(prize, ['amount', 'prize_amount'])) || 0,
   };
 }
 
