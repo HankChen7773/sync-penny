@@ -4,6 +4,7 @@ import {
   type Account,
   type AccountType,
   type CategoryItem,
+  type CloudInvoice,
   type RecurringRule,
   type Transaction,
   type TransactionType,
@@ -50,6 +51,10 @@ export const CATEGORY_HEADERS = [
   '交易類型',
   '封存',
   '排序',
+]
+
+export const CLOUD_INVOICE_HEADERS = [
+  '發票號碼','日期','時間','期別','分類ID','分類','金額','幣別','賣方統編','店家','賣方分類','品項','中獎狀態','中獎金額','入帳狀態','入帳交易ID','實體帳戶','虛擬帳戶','備註','抓取時間',
 ]
 
 export const RECURRING_HEADERS = [
@@ -131,6 +136,8 @@ export async function findOrCreateSyncPennySpreadsheet(
     await ensureSheetTabExists(accessToken, existing.spreadsheetId, categoriesSheetName)
     await ensureSheetTabExists(accessToken, existing.spreadsheetId, recurringSheetName)
     await ensureSheetTabExists(accessToken, existing.spreadsheetId, summarySheetName)
+    await ensureSheetTabExists(accessToken, existing.spreadsheetId, 'CloudInvoices')
+    await writeHeaderRow(accessToken, existing.spreadsheetId, 'CloudInvoices', CLOUD_INVOICE_HEADERS)
     await writeHeaderRow(accessToken, existing.spreadsheetId, sheetName, SHEET_HEADERS)
     await writeHeaderRow(accessToken, existing.spreadsheetId, recurringSheetName, RECURRING_HEADERS)
     return {
@@ -192,6 +199,7 @@ export async function createSyncPennySpreadsheet(
         { properties: { title: categoriesSheetName } },
         { properties: { title: recurringSheetName } },
         { properties: { title: summarySheetName } },
+        { properties: { title: 'CloudInvoices' } },
       ],
     }),
   })
@@ -203,6 +211,7 @@ export async function createSyncPennySpreadsheet(
 
   await writeHeaderRow(accessToken, created.spreadsheetId, sheetName, SHEET_HEADERS)
   await writeHeaderRow(accessToken, created.spreadsheetId, recurringSheetName, RECURRING_HEADERS)
+  await writeHeaderRow(accessToken, created.spreadsheetId, 'CloudInvoices', CLOUD_INVOICE_HEADERS)
   await syncAccountsToSheet(
     accessToken,
     created.spreadsheetId,
@@ -1019,4 +1028,81 @@ export async function syncSummaryToSheet(
       },
     ),
   )
+}
+
+
+function cloudInvoiceToRow(inv: CloudInvoice): Array<string | number> {
+  return [
+    inv.invoiceNumber, inv.date, inv.time, inv.period, inv.categoryId, inv.category,
+    inv.amount, inv.currency, inv.sellerTaxId, inv.sellerName, inv.sellerCategory,
+    inv.items, inv.prizeStatus, inv.prizeAmount, inv.posted ? '已入帳' : '未入帳',
+    inv.postedTxId, inv.accountId, inv.virtualAccountId, inv.note, inv.fetchedAt,
+  ]
+}
+
+export async function fetchCloudInvoicesFromSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  sheetName: string,
+): Promise<CloudInvoice[]> {
+  await ensureSheetTabExists(accessToken, spreadsheetId, sheetName)
+  const range = `${sheetName}!A2:T`
+  const res = await fetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+  )
+  const data = await parseGoogleResponse<{ values?: string[][] }>(res)
+  return (data.values ?? [])
+    .filter((row) => row[0])
+    .map((row): CloudInvoice => ({
+      invoiceNumber: row[0] || '',
+      date: row[1] || '',
+      time: row[2] || '',
+      period: row[3] || '',
+      categoryId: row[4] || 'CAT-EXP-8DXL-64',
+      category: row[5] || '載具匯入',
+      amount: Number(row[6]) || 0,
+      currency: row[7] || 'TWD',
+      sellerTaxId: row[8] || '',
+      sellerName: row[9] || '',
+      sellerCategory: row[10] || '',
+      items: row[11] || '',
+      prizeStatus: row[12] || '',
+      prizeAmount: Number(row[13]) || 0,
+      posted: row[14] === '已入帳',
+      postedTxId: row[15] || '',
+      accountId: row[16] || '',
+      virtualAccountId: row[17] || '',
+      note: row[18] || '',
+      fetchedAt: row[19] || '',
+    }))
+}
+
+export async function updateCloudInvoiceInSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  sheetName: string,
+  inv: CloudInvoice,
+): Promise<boolean> {
+  const idRange = `${sheetName}!A2:A`
+  const res = await fetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(idRange)}`,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+  )
+  const data = await parseGoogleResponse<{ values?: string[][] }>(res)
+  const rowIndex = (data.values ?? []).findIndex((r) => r[0] === inv.invoiceNumber)
+  if (rowIndex === -1) return false
+  const rowNumber = rowIndex + 2
+  const updateRange = `${sheetName}!A${rowNumber}:T${rowNumber}`
+  await parseGoogleResponse(
+    await fetch(
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(updateRange)}?valueInputOption=USER_ENTERED`,
+      {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ range: updateRange, majorDimension: 'ROWS', values: [cloudInvoiceToRow(inv)] }),
+      },
+    ),
+  )
+  return true
 }

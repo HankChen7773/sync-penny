@@ -4,6 +4,7 @@ import {
   type AccountType,
   type AuthSession,
   type CategoryItem,
+  type CloudInvoice,
   type RecurringRule,
   type SyncConfig,
   type Transaction,
@@ -16,6 +17,7 @@ const RECURRING_STORAGE_KEY = 'sync_penny_recurring_v1'
 const CONFIG_STORAGE_KEY = 'sync_penny_config_v1'
 const AUTH_SESSION_STORAGE_KEY = 'sync_penny_auth_session_v1'
 const AUTH_HISTORY_STORAGE_KEY = 'sync_penny_has_auth_v1'
+const CLOUD_INVOICES_STORAGE_KEY = 'sync_penny_cloud_invoices_v1'
 
 export const DEFAULT_GOOGLE_CLIENT_ID =
   '426760069264-975lg89hck9nd0c0kpi1c12dci5iilt9.apps.googleusercontent.com'
@@ -177,6 +179,10 @@ export function loadSyncConfig(): SyncConfig {
     categoriesSheetName: 'Categories',
     recurringSheetName: 'Recurring',
     summarySheetName: 'Summary',
+    cloudInvoicesSheetName: 'CloudInvoices',
+    invoiceScriptUrl: '',
+    invoiceTriggerToken: '',
+    invoiceLastSyncAt: '',
   }
 
   try {
@@ -192,6 +198,10 @@ export function loadSyncConfig(): SyncConfig {
       categoriesSheetName: parsed.categoriesSheetName?.trim() || 'Categories',
       recurringSheetName: parsed.recurringSheetName?.trim() || 'Recurring',
       summarySheetName: parsed.summarySheetName?.trim() || 'Summary',
+      cloudInvoicesSheetName: parsed.cloudInvoicesSheetName?.trim() || 'CloudInvoices',
+      invoiceScriptUrl: parsed.invoiceScriptUrl?.trim() || '',
+      invoiceTriggerToken: parsed.invoiceTriggerToken?.trim() || '',
+      invoiceLastSyncAt: parsed.invoiceLastSyncAt?.trim() || '',
     }
   } catch {
     return defaults
@@ -249,6 +259,22 @@ export function clearAllLocalData(): void {
   localStorage.removeItem(CONFIG_STORAGE_KEY)
   localStorage.removeItem(AUTH_SESSION_STORAGE_KEY)
   localStorage.removeItem(AUTH_HISTORY_STORAGE_KEY)
+  localStorage.removeItem(CLOUD_INVOICES_STORAGE_KEY)
+}
+
+export function loadCloudInvoices(): CloudInvoice[] {
+  try {
+    const raw = localStorage.getItem(CLOUD_INVOICES_STORAGE_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? (parsed as CloudInvoice[]) : []
+  } catch {
+    return []
+  }
+}
+
+export function saveCloudInvoices(invoices: CloudInvoice[]): void {
+  localStorage.setItem(CLOUD_INVOICES_STORAGE_KEY, JSON.stringify(invoices))
 }
 
 /**

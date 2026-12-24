@@ -82,6 +82,29 @@ export interface RecurringRule {
   exchangeRate?: number
 }
 
+export interface CloudInvoice {
+  invoiceNumber: string
+  date: string
+  time: string
+  period: string
+  categoryId: string
+  category: string
+  amount: number
+  currency: string
+  sellerTaxId: string
+  sellerName: string
+  sellerCategory: string
+  items: string
+  prizeStatus: string
+  prizeAmount: number
+  posted: boolean
+  postedTxId: string
+  accountId: string
+  virtualAccountId: string
+  note: string
+  fetchedAt: string
+}
+
 export interface SyncConfig {
   clientId: string
   spreadsheetId: string
@@ -91,6 +114,10 @@ export interface SyncConfig {
   categoriesSheetName: string
   recurringSheetName: string
   summarySheetName: string
+  cloudInvoicesSheetName: string
+  invoiceScriptUrl: string
+  invoiceTriggerToken: string
+  invoiceLastSyncAt: string
 }
 
 export const ACCOUNT_TYPE_LABELS: Record<AccountType, string> = {

@@ -21,6 +21,7 @@ import {
   appendTransactionsToSheet,
   deleteTransactionsFromSheet,
   fetchAccountsFromSheet,
+  fetchCloudInvoicesFromSheet,
   fetchCategoriesFromSheet,
   fetchRecurringFromSheet,
   fetchTransactionsFromSheet,
@@ -30,6 +31,7 @@ import {
   syncSummaryToSheet,
   syncCategoriesToSheet,
   syncRecurringToSheet,
+  updateCloudInvoiceInSheet,
   updateTransactionInSheet,
 } from './google/sheets'
 import {
@@ -39,6 +41,7 @@ import {
   loadAccounts,
   loadAuthSession,
   loadCategories,
+  loadCloudInvoices,
   loadRecurringRules,
   loadSyncConfig,
   loadTransactions,
@@ -47,6 +50,7 @@ import {
   saveAccounts,
   saveAuthSession,
   saveCategories,
+  saveCloudInvoices,
   saveRecurringRules,
   saveSyncConfig,
   saveTransactions,
@@ -59,6 +63,7 @@ import {
   type Account,
   type AccountType,
   type CategoryItem,
+  type CloudInvoice,
   type RecurringRule,
   type SyncConfig,
   type Transaction,
@@ -210,6 +215,15 @@ function App() {
     migrateRecurringAccountRefs(accounts, loadRecurringRules()),
   )
   const [config, setConfig] = useState<SyncConfig>(() => loadSyncConfig())
+  const [cloudInvoices, setCloudInvoices] = useState<CloudInvoice[]>(() => loadCloudInvoices())
+  const updateCloudInvoices = (list: CloudInvoice[]) => {
+    setCloudInvoices(list)
+    saveCloudInvoices(list)
+  }
+  const [invoiceScriptUrlInput, setInvoiceScriptUrlInput] = useState('')
+  const [invoiceTokenInput, setInvoiceTokenInput] = useState('')
+  const [invoiceKeyInput, setInvoiceKeyInput] = useState('')
+  const invoiceSyncInFlightRef = useRef(false)
   const [authSession, setAuthSession] = useState<AuthSession | null>(() => loadAuthSession())
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<{ id: number; kind: NoticeKind; text: string } | null>(
@@ -602,8 +616,11 @@ function App() {
     for (const tx of transactions) {
       if (tx.date) set.add(tx.date)
     }
+    for (const inv of cloudInvoices) {
+      if (!inv.posted && inv.date) set.add(inv.date)
+    }
     return set
-  }, [transactions])
+  }, [transactions, cloudInvoices])
 
   const monthDays = useMemo(() => {
     const [yStr, mStr] = listMonth.split('-')
@@ -658,8 +675,31 @@ function App() {
     return Array.from(names)
   }, [categoriesList, transactions])
 
+  const cloudInvoicePseudoTxs = useMemo<Transaction[]>(
+    () =>
+      cloudInvoices
+        .filter((inv) => !inv.posted)
+        .map((inv) => ({
+          id: `CLOUDINV::${inv.invoiceNumber}`,
+          date: inv.date,
+          type: 'expense' as const,
+          category: inv.category || '載具匯入',
+          amount: inv.amount,
+          accountId: inv.accountId || defaultPhysicalAccountId(accounts),
+          virtualAccountId: inv.virtualAccountId || '',
+          toAccountId: '',
+          toVirtualAccountId: '',
+          note: inv.note,
+          createdAt: inv.fetchedAt,
+          relatedId: inv.invoiceNumber,
+          synced: true,
+          currency: inv.currency || 'TWD',
+        })),
+    [cloudInvoices, accounts],
+  )
+
   const groupedTransactions = useMemo(() => {
-    let source = transactions
+    let source = [...transactions, ...cloudInvoicePseudoTxs]
     if (listFilterDate) {
       source = source.filter((tx) => tx.date === listFilterDate)
     }
@@ -703,6 +743,7 @@ function App() {
       })
   }, [
     transactions,
+    cloudInvoicePseudoTxs,
     accounts,
     listFilterDate,
     listFilterAccountId,
@@ -1234,7 +1275,7 @@ function App() {
     setBusy(true)
     if (!silent) setNotice(null)
     try {
-      const [remoteTx, remoteAccounts, remoteCategories, remoteRecurring] = await Promise.all([
+      const [remoteTx, remoteAccounts, remoteCategories, remoteRecurring, remoteCloudInvoices] = await Promise.all([
         fetchTransactionsFromSheet(
           activeSession.accessToken,
           config.spreadsheetId.trim(),
@@ -1255,7 +1296,13 @@ function App() {
           config.spreadsheetId.trim(),
           config.recurringSheetName?.trim() || 'Recurring',
         ),
+        fetchCloudInvoicesFromSheet(
+          activeSession.accessToken,
+          config.spreadsheetId.trim(),
+          config.cloudInvoicesSheetName?.trim() || 'CloudInvoices',
+        ).catch(() => [] as CloudInvoice[]),
       ])
+      updateCloudInvoices(remoteCloudInvoices)
 
       if (remoteAccounts.length > 0) {
         updateAccounts(remoteAccounts)
@@ -1308,13 +1355,97 @@ function App() {
     }
   }
 
+  const triggerInvoiceSync = async (force = false) => {
+    const url = config.invoiceScriptUrl?.trim()
+    const token = config.invoiceTriggerToken?.trim()
+    if (!url || !token || invoiceSyncInFlightRef.current) return
+    if (!force && config.invoiceLastSyncAt) {
+      const last = new Date(config.invoiceLastSyncAt).getTime()
+      if (Number.isFinite(last) && Date.now() - last < 60 * 60 * 1000) return
+    }
+    invoiceSyncInFlightRef.current = true
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ token, action: 'sync' }),
+        redirect: 'follow',
+      })
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean
+        added?: number
+        error?: string
+      } | null
+      if (!data?.ok) {
+        showNotice({ kind: 'error', text: `雲端發票同步失敗：${data?.error || 'Apps Script 無回應'}` })
+        return
+      }
+      updateConfig({ ...config, invoiceLastSyncAt: new Date().toISOString() })
+      if ((data.added ?? 0) > 0) {
+        showNotice({ kind: 'success', text: `雲端發票同步完成，新增 ${data.added} 筆未入帳發票` })
+      } else if (force) {
+        showNotice({ kind: 'info', text: '雲端發票同步完成，沒有新發票' })
+      }
+      await pullFromSheet(true)
+    } catch (err) {
+      showNotice({
+        kind: 'error',
+        text: err instanceof Error ? `雲端發票同步失敗：${err.message}` : '雲端發票同步失敗',
+      })
+    } finally {
+      invoiceSyncInFlightRef.current = false
+    }
+  }
+
+  const handleSaveInvoiceSettings = () => {
+    updateConfig({
+      ...config,
+      invoiceScriptUrl: invoiceScriptUrlInput.trim() || config.invoiceScriptUrl,
+      invoiceTriggerToken: invoiceTokenInput.trim() || config.invoiceTriggerToken,
+    })
+    setInvoiceScriptUrlInput('')
+    setInvoiceTokenInput('')
+    showNotice({ kind: 'success', text: '雲端發票同步設定已儲存' })
+  }
+
+  const handleUpdateInvoiceKey = async () => {
+    const url = config.invoiceScriptUrl?.trim()
+    const token = config.invoiceTriggerToken?.trim()
+    const key = invoiceKeyInput.trim()
+    if (!url || !token) {
+      showNotice({ kind: 'error', text: '請先儲存 Web App URL 與觸發密鑰' })
+      return
+    }
+    if (!key.startsWith('inv_')) {
+      showNotice({ kind: 'error', text: '金鑰格式不正確（應為 inv_ 開頭）' })
+      return
+    }
+    setBusy(true)
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ token, action: 'setKey', key }),
+        redirect: 'follow',
+      })
+      const data = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null
+      if (!data?.ok) throw new Error(data?.error || 'Apps Script 無回應')
+      setInvoiceKeyInput('')
+      showNotice({ kind: 'success', text: '發票金鑰已更新至 Apps Script' })
+    } catch (err) {
+      showNotice({ kind: 'error', text: err instanceof Error ? err.message : '金鑰更新失敗' })
+    } finally {
+      setBusy(false)
+    }
+  }
+
   useEffect(() => {
     if (startupRecurringDoneRef.current) return
     if (isSheetConfigured) {
       if (!authSession || authSession.expiresAt <= Date.now()) return
       startupRecurringDoneRef.current = true
       const timer = window.setTimeout(() => {
-        void pullFromSheet(true)
+        void pullFromSheet(true).then(() => triggerInvoiceSync(false))
       }, 0)
       return () => window.clearTimeout(timer)
     }
@@ -1970,6 +2101,81 @@ function App() {
           : undefined,
     }
 
+    if (editingTx.id.startsWith('CLOUDINV::')) {
+      const invoiceNumber = editingTx.id.slice('CLOUDINV::'.length)
+      const inv = cloudInvoices.find((i) => i.invoiceNumber === invoiceNumber)
+      if (!inv) {
+        showNotice({ kind: 'error', text: '找不到對應的雲端發票紀錄' })
+        return
+      }
+      const activeSession = await ensureGoogleAuthSession()
+      if (!activeSession || !config.spreadsheetId.trim()) {
+        showNotice({ kind: 'error', text: 'Google 授權已過期或尚未連結試算表，雲端發票尚未入帳' })
+        return
+      }
+      setBusy(true)
+      try {
+        if (updatedTx.category === '載具匯入') {
+          const nextInv: CloudInvoice = {
+            ...inv,
+            date: updatedTx.date,
+            amount: updatedTx.amount,
+            accountId: updatedTx.accountId,
+            virtualAccountId: updatedTx.virtualAccountId || '',
+            note: updatedTx.note,
+          }
+          await updateCloudInvoiceInSheet(
+            activeSession.accessToken,
+            config.spreadsheetId.trim(),
+            config.cloudInvoicesSheetName?.trim() || 'CloudInvoices',
+            nextInv,
+          )
+          updateCloudInvoices(cloudInvoices.map((i) => (i.invoiceNumber === invoiceNumber ? nextInv : i)))
+          setEditingTx(null)
+          showNotice({ kind: 'success', text: '已更新雲端發票（分類仍為載具匯入，尚未入帳）' })
+        } else {
+          const postedTx: Transaction = {
+            ...updatedTx,
+            id: generateTransactionId(updatedTx.date, 'EXP'),
+            relatedId: invoiceNumber,
+            createdAt: new Date().toISOString(),
+            synced: false,
+          }
+          await appendTransactionsToSheet(
+            activeSession.accessToken,
+            config.spreadsheetId.trim(),
+            config.sheetName.trim() || 'Transactions',
+            [postedTx],
+          )
+          const nextInv: CloudInvoice = {
+            ...inv,
+            date: updatedTx.date,
+            amount: updatedTx.amount,
+            accountId: updatedTx.accountId,
+            virtualAccountId: updatedTx.virtualAccountId || '',
+            note: updatedTx.note,
+            posted: true,
+            postedTxId: postedTx.id,
+          }
+          await updateCloudInvoiceInSheet(
+            activeSession.accessToken,
+            config.spreadsheetId.trim(),
+            config.cloudInvoicesSheetName?.trim() || 'CloudInvoices',
+            nextInv,
+          )
+          updateTransactions([{ ...postedTx, synced: true }, ...transactions])
+          updateCloudInvoices(cloudInvoices.map((i) => (i.invoiceNumber === invoiceNumber ? nextInv : i)))
+          setEditingTx(null)
+          showNotice({ kind: 'success', text: '雲端發票已入帳至交易表' })
+        }
+      } catch (err) {
+        showNotice({ kind: 'error', text: err instanceof Error ? err.message : '雲端發票入帳失敗' })
+      } finally {
+        setBusy(false)
+      }
+      return
+    }
+
     if (!updatedTx.synced || !config.spreadsheetId.trim()) {
       const nextList = transactions.map((t) => (t.id === updatedTx.id ? updatedTx : t))
       updateTransactions(nextList)
@@ -2449,7 +2655,11 @@ function App() {
                           <div className="tx-title">
                             <span>{tx.category}</span>
                             <span className="tx-account-tag">({accountLabel})</span>
-                            {!tx.synced && <span className="badge pending">待同步</span>}
+                            {tx.id.startsWith('CLOUDINV::') ? (
+                              <span className="badge pending">雲端發票未入帳</span>
+                            ) : (
+                              !tx.synced && <span className="badge pending">待同步</span>
+                            )}
                           </div>
                           {tx.note && <div className="tx-meta">{tx.note}</div>}
                           {tx.type === 'transfer' && (
@@ -3610,6 +3820,7 @@ function App() {
                   aria-label="複製此筆快速記帳"
                   disabled={busy}
                   onClick={() => handleCopyTransaction(editingTx)}
+                  style={editingTx.id.startsWith('CLOUDINV::') ? { display: 'none' } : undefined}
                 >
                   <CopyIcon />
                 </button>
@@ -3620,6 +3831,7 @@ function App() {
                   aria-label="刪除此筆"
                   disabled={busy}
                   onClick={() => handleDeleteTransaction(editingTx)}
+                  style={editingTx.id.startsWith('CLOUDINV::') ? { display: 'none' } : undefined}
                 >
                   <TrashIcon />
                 </button>
@@ -4277,6 +4489,70 @@ function App() {
                 </svg>
               </button>
             </div>
+          </section>
+
+          <section className="card">
+            <h2 className="card-title">雲端發票同步</h2>
+            <p className="helper">
+              進入服務時自動透過 Apps Script 撈取發票存摺載具發票到 CloudInvoices 分頁
+              （分類固定「載具匯入」，未入帳項目會顯示在明細列表）。
+              {config.invoiceScriptUrl
+                ? ` 已設定 Web App${config.invoiceLastSyncAt ? `，上次同步 ${new Date(config.invoiceLastSyncAt).toLocaleString('zh-TW')}` : ''}。`
+                : ' 尚未設定 Web App URL。'}
+            </p>
+            <div className="field">
+              <label htmlFor="invoice-script-url">Apps Script Web App URL</label>
+              <input
+                id="invoice-script-url"
+                className="input"
+                placeholder={config.invoiceScriptUrl ? '已設定（重新貼上可覆蓋）' : 'https://script.google.com/macros/s/.../exec'}
+                value={invoiceScriptUrlInput}
+                onChange={(e) => setInvoiceScriptUrlInput(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="invoice-trigger-token">觸發密鑰（與 Apps Script 指令碼屬性 TRIGGER_TOKEN 一致）</label>
+              <input
+                id="invoice-trigger-token"
+                className="input"
+                type="password"
+                placeholder={config.invoiceTriggerToken ? '已設定（重新輸入可覆蓋）' : '自訂一組密鑰'}
+                value={invoiceTokenInput}
+                onChange={(e) => setInvoiceTokenInput(e.target.value)}
+              />
+            </div>
+            <div style={{ display: 'flex', gap: '8px' }}>
+              <button type="button" className="btn btn-primary btn-sm" onClick={handleSaveInvoiceSettings}>
+                儲存設定
+              </button>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                disabled={busy || !config.invoiceScriptUrl}
+                onClick={() => triggerInvoiceSync(true)}
+              >
+                立即同步發票
+              </button>
+            </div>
+            <div className="field" style={{ marginTop: '12px' }}>
+              <label htmlFor="invoice-key">更新發票金鑰（換發時貼上新的 inv_ 金鑰，送至 Apps Script 儲存）</label>
+              <input
+                id="invoice-key"
+                className="input"
+                type="password"
+                placeholder="inv_..."
+                value={invoiceKeyInput}
+                onChange={(e) => setInvoiceKeyInput(e.target.value)}
+              />
+            </div>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              disabled={busy || !invoiceKeyInput.trim()}
+              onClick={handleUpdateInvoiceKey}
+            >
+              更新金鑰
+            </button>
           </section>
 
           <section className="card">
