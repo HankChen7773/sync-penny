@@ -506,6 +506,62 @@ export async function updateTransactionInSheet(
   return true
 }
 
+/** 依 ID 刪除試算表中的交易列（可一次刪多筆，例如轉帳連同手續費） */
+export async function deleteTransactionsFromSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  sheetName: string,
+  txIds: string[],
+): Promise<number> {
+  if (txIds.length === 0) return 0
+  const idRange = `${sheetName}!A2:A`
+  const res = await fetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(idRange)}`,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+  )
+  const data = await parseGoogleResponse<{ values?: string[][] }>(res)
+  const rows = data.values ?? []
+  const rowNumbers = rows
+    .map((r, i) => (txIds.includes(r[0]) ? i + 2 : -1))
+    .filter((n) => n > 0)
+    .sort((a, b) => b - a)
+  if (rowNumbers.length === 0) return 0
+
+  const metaRes = await fetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}?fields=sheets(properties(title,sheetId))`,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+  )
+  const meta = await parseGoogleResponse<{
+    sheets?: Array<{ properties?: { title?: string; sheetId?: number } }>
+  }>(metaRes)
+  const sheetId = meta.sheets?.find((sh) => sh.properties?.title === sheetName)?.properties
+    ?.sheetId
+  if (sheetId === undefined) throw new Error(`找不到分頁「${sheetName}」`)
+
+  await parseGoogleResponse(
+    await fetch(`${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        requests: rowNumbers.map((rowNumber) => ({
+          deleteDimension: {
+            range: {
+              sheetId,
+              dimension: 'ROWS',
+              startIndex: rowNumber - 1,
+              endIndex: rowNumber,
+            },
+          },
+        })),
+      }),
+    }),
+  )
+  return rowNumbers.length
+}
+
 export async function fetchTransactionsFromSheet(
   accessToken: string,
   spreadsheetId: string,

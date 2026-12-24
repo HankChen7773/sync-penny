@@ -19,6 +19,7 @@ import {
 } from './google/gis'
 import {
   appendTransactionsToSheet,
+  deleteTransactionsFromSheet,
   fetchAccountsFromSheet,
   fetchCategoriesFromSheet,
   fetchRecurringFromSheet,
@@ -51,6 +52,7 @@ import {
 } from './storage'
 import {
   ACCOUNT_TYPE_LABELS,
+  CURRENCY_COUNTRY_LABELS,
   CURRENCY_OPTIONS,
   type Account,
   type AccountType,
@@ -180,6 +182,28 @@ function App() {
     const timer = window.setTimeout(() => setNotice(null), 5000)
     return () => window.clearTimeout(timer)
   }, [notice])
+
+  // 通用二次確認對話框（刪除/取消/關閉編輯頁前確認，避免誤觸）
+  const [confirmDialog, setConfirmDialog] = useState<{
+    title: string
+    message: string
+    confirmLabel: string
+    onConfirm: () => void | Promise<void>
+  } | null>(null)
+  const askConfirm = (
+    title: string,
+    message: string,
+    confirmLabel: string,
+    onConfirm: () => void | Promise<void>,
+  ) => setConfirmDialog({ title, message, confirmLabel, onConfirm })
+  /** 關閉新增/編輯頁前確認放棄未儲存內容 */
+  const confirmDiscardAndClose = (label: string, close: () => void) =>
+    askConfirm(
+      `放棄${label}？`,
+      '目前輸入的內容尚未儲存，關閉後將被清除，下次打開不會殘留。確定要關閉嗎？',
+      '放棄並關閉',
+      close,
+    )
 
   // Transaction form state
   const [txType, setTxType] = useState<TransactionType>('expense')
@@ -423,6 +447,43 @@ function App() {
   const [editTxToAccountId, setEditTxToAccountId] = useState('')
   const [editTxNote, setEditTxNote] = useState('')
   const [editTxExchangeRate, setEditTxExchangeRate] = useState('1')
+  // 新增表單重置：每次打開都是乾淨的，不殘留上次取消的輸入
+  const resetAddTxForm = () => {
+    setTxType('expense')
+    setAmountInput('')
+    setCategory(firstSelectableCategoryName(categoriesList, 'expense'))
+    setDate(getTodayDateString())
+    const active = accounts.filter((a) => !a.isArchived)
+    setAccountId(active[0]?.id || accounts[0]?.id || '')
+    setToAccountId(active[1]?.id || active[0]?.id || '')
+    setFeeInput('')
+    setExchangeRateInput('1')
+    setNote('')
+  }
+  const resetAddAccountForm = () => {
+    setAccName('')
+    setAccParentId('')
+    setAccInitialBalance('0')
+    setAccNote('')
+    setAccCurrency('TWD')
+  }
+  const resetAddCategoryForm = (parentId: string) => {
+    setNewCatName('')
+    setNewCatParentId(parentId)
+  }
+  const resetRecurringForm = () => {
+    setEditingRecurringId(null)
+    setRecTxType('expense')
+    setRecCategory(firstSelectableCategoryName(categoriesList, 'expense'))
+    setRecAmount('')
+    const active = accounts.filter((a) => !a.isArchived)
+    setRecAccountId(active[0]?.id || accounts[0]?.id || '')
+    setRecToAccountId(active[1]?.id || active[0]?.id || '')
+    setRecExchangeRate('1')
+    setRecDayOfMonth('')
+    setRecNote('')
+  }
+
   const todayDayBtnRef = useRef<HTMLButtonElement | null>(null)
   const [scrollToTodayTick, setScrollToTodayTick] = useState(0)
 
@@ -1424,6 +1485,48 @@ function App() {
     showNotice({ kind: 'info', text: '已刪除固定收支規則' })
   }
 
+  // 刪除交易明細（連同關聯的手續費紀錄），同步刪除試算表列
+  const handleDeleteTransaction = (tx: Transaction) => {
+    const related = transactions.filter(
+      (t) => t.id !== tx.id && (t.relatedId === tx.id || (tx.relatedId && t.id === tx.relatedId)),
+    )
+    const idsToDelete = [tx.id, ...related.map((t) => t.id)]
+    askConfirm(
+      '刪除這筆交易？',
+      `將刪除 ${tx.date}「${tx.category}」${formatMoney(tx.amount, txCurrency(tx, accountsById))}${
+        related.length > 0 ? `，並連同關聯的 ${related.length} 筆手續費紀錄` : ''
+      }。刪除後無法復原，確定要刪除嗎？`,
+      '確定刪除',
+      async () => {
+        const nextList = transactions.filter((t) => !idsToDelete.includes(t.id))
+        updateTransactions(nextList)
+        setEditingTx(null)
+        if (config.spreadsheetId.trim()) {
+          const activeSession = await ensureGoogleAuthSession()
+          if (activeSession) {
+            try {
+              await deleteTransactionsFromSheet(
+                activeSession.accessToken,
+                config.spreadsheetId.trim(),
+                config.sheetName.trim() || 'Transactions',
+                idsToDelete,
+              )
+              showNotice({ kind: 'success', text: '已刪除交易明細，並同步至 Google Sheet' })
+              return
+            } catch (err) {
+              showNotice({
+                kind: 'error',
+                text: err instanceof Error ? err.message : '刪除同步失敗，已先刪除本機紀錄',
+              })
+              return
+            }
+          }
+        }
+        showNotice({ kind: 'info', text: '已刪除本機交易明細' })
+      },
+    )
+  }
+
   const jumpListToToday = () => {
     const today = getTodayDateString()
     setListMonth(today.slice(0, 7))
@@ -2026,7 +2129,7 @@ function App() {
       </header>
 
       {notice && (
-        <div className={`banner ${notice.kind}`} role="status">
+        <div className={`banner notice-toast ${notice.kind}`} role="status">
           <span>{notice.text}</span>
           <button
             type="button"
@@ -2230,17 +2333,30 @@ function App() {
                             {tx.type === 'expense' ? '-' : tx.type === 'income' ? '+' : '⇄ '}
                             {formatMoney(tx.amount, txCurrency(tx, accountsById))}
                           </span>
-                          <button
-                            type="button"
-                            className="btn btn-outline btn-sm tx-copy-btn"
-                            title="複製此筆快速記帳"
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              handleCopyTransaction(tx)
-                            }}
-                          >
-                            複製
-                          </button>
+                          <div style={{ display: 'flex', gap: '4px' }}>
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-sm tx-copy-btn"
+                              title="複製此筆快速記帳"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                handleCopyTransaction(tx)
+                              }}
+                            >
+                              複製
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-sm tx-copy-btn"
+                              title="刪除此筆"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                handleDeleteTransaction(tx)
+                              }}
+                            >
+                              刪除
+                            </button>
+                          </div>
                         </div>
                       </div>
                     )
@@ -2305,7 +2421,7 @@ function App() {
                 type="button"
                 className="btn btn-primary btn-sm"
                 onClick={() => {
-                  setAccParentId('')
+                  resetAddAccountForm()
                   setAccType(accViewType)
                   setShowAddAccountModal(true)
                 }}
@@ -2440,7 +2556,7 @@ function App() {
               type="button"
               className="btn btn-primary btn-sm"
               onClick={() => {
-                setNewCatParentId('')
+                resetAddCategoryForm('')
                 setShowAddCategoryModal(true)
               }}
             >
@@ -2522,7 +2638,7 @@ function App() {
                         type="button"
                         className="btn btn-primary btn-sm"
                         onClick={() => {
-                          setNewCatParentId(activeParent.id)
+                          resetAddCategoryForm(activeParent.id)
                           setShowAddCategoryModal(true)
                         }}
                       >
@@ -2568,9 +2684,6 @@ function App() {
           className="modal-backdrop"
           role="dialog"
           aria-modal="true"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setShowAddAccountModal(false)
-          }}
         >
           <form className="sheet-modal" onSubmit={handleAddAccount}>
             <div className="sheet-header">
@@ -2579,7 +2692,12 @@ function App() {
                 type="button"
                 className="sheet-close-btn"
                 aria-label="關閉"
-                onClick={() => setShowAddAccountModal(false)}
+                onClick={() =>
+                  confirmDiscardAndClose('新增帳戶', () => {
+                    resetAddAccountForm()
+                    setShowAddAccountModal(false)
+                  })
+                }
               >
                 ✕
               </button>
@@ -2651,7 +2769,7 @@ function App() {
               >
                 {CURRENCY_OPTIONS.map((cur) => (
                   <option key={cur} value={cur}>
-                    {cur}
+                    {cur}（{CURRENCY_COUNTRY_LABELS[cur] || cur}）
                   </option>
                 ))}
               </select>
@@ -2681,9 +2799,24 @@ function App() {
                 />
               </div>
             </div>
-            <button type="submit" className="btn btn-primary" disabled={busy}>
-              新增帳戶
-            </button>
+            <div className="row-2">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={busy}
+                onClick={() =>
+                  confirmDiscardAndClose('新增帳戶', () => {
+                    resetAddAccountForm()
+                    setShowAddAccountModal(false)
+                  })
+                }
+              >
+                取消
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={busy}>
+                新增帳戶
+              </button>
+            </div>
           </form>
         </div>
       )}
@@ -2693,9 +2826,6 @@ function App() {
           className="modal-backdrop"
           role="dialog"
           aria-modal="true"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setShowAddCategoryModal(false)
-          }}
         >
           <form className="sheet-modal" onSubmit={handleAddCategory}>
             <div className="sheet-header">
@@ -2704,7 +2834,12 @@ function App() {
                 type="button"
                 className="sheet-close-btn"
                 aria-label="關閉"
-                onClick={() => setShowAddCategoryModal(false)}
+                onClick={() =>
+                  confirmDiscardAndClose('新增分類', () => {
+                    resetAddCategoryForm('')
+                    setShowAddCategoryModal(false)
+                  })
+                }
               >
                 ✕
               </button>
@@ -2760,9 +2895,24 @@ function App() {
                 required
               />
             </div>
-            <button type="submit" className="btn btn-primary" disabled={busy}>
-              新增分類
-            </button>
+            <div className="row-2">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={busy}
+                onClick={() =>
+                  confirmDiscardAndClose('新增分類', () => {
+                    resetAddCategoryForm('')
+                    setShowAddCategoryModal(false)
+                  })
+                }
+              >
+                取消
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={busy}>
+                新增分類
+              </button>
+            </div>
           </form>
         </div>
       )}
@@ -2772,12 +2922,6 @@ function App() {
           className="modal-backdrop"
           role="dialog"
           aria-modal="true"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) {
-              setDetailAccountId('')
-              setEditingAccId(null)
-            }
-          }}
         >
           <div className="sheet-modal detail-sheet-modal">
             <div className="sheet-header">
@@ -2808,7 +2952,16 @@ function App() {
                   title={selectedAccountDetails.account.isArchived ? '啟用帳戶' : '封存帳戶'}
                   aria-label={selectedAccountDetails.account.isArchived ? '啟用帳戶' : '封存帳戶'}
                   disabled={busy}
-                  onClick={() => void handleToggleArchiveAccount(selectedAccountDetails.account)}
+                  onClick={() =>
+                    askConfirm(
+                      selectedAccountDetails.account.isArchived ? '啟用帳戶？' : '封存帳戶？',
+                      selectedAccountDetails.account.isArchived
+                        ? `確定要啟用帳戶「${selectedAccountDetails.account.name}」嗎？`
+                        : `確定要封存帳戶「${selectedAccountDetails.account.name}」嗎？封存後記帳選單將不再顯示此帳戶，既有紀錄保留。`,
+                      selectedAccountDetails.account.isArchived ? '確定啟用' : '確定封存',
+                      () => void handleToggleArchiveAccount(selectedAccountDetails.account),
+                    )
+                  }
                 >
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <rect x="2" y="4" width="20" height="5" rx="2" />
@@ -2820,10 +2973,12 @@ function App() {
                   type="button"
                   className="sheet-close-btn"
                   aria-label="關閉"
-                  onClick={() => {
-                    setDetailAccountId('')
-                    setEditingAccId(null)
-                  }}
+                  onClick={() =>
+                    confirmDiscardAndClose('帳戶明細', () => {
+                      setDetailAccountId('')
+                      setEditingAccId(null)
+                    })
+                  }
                 >
                   ✕
                 </button>
@@ -2862,7 +3017,9 @@ function App() {
                   <button
                     type="button"
                     className="btn btn-secondary"
-                    onClick={() => setEditingAccId(null)}
+                    onClick={() =>
+                      confirmDiscardAndClose('編輯帳戶', () => setEditingAccId(null))
+                    }
                   >
                     取消
                   </button>
@@ -3033,12 +3190,6 @@ function App() {
           className="modal-backdrop"
           role="dialog"
           aria-modal="true"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) {
-              setDetailCategoryId('')
-              setEditingCatId(null)
-            }
-          }}
         >
           <div className="sheet-modal detail-sheet-modal">
             <div className="sheet-header">
@@ -3068,7 +3219,16 @@ function App() {
                   title={selectedCategoryDetails.category.isArchived ? '啟用分類' : '封存分類'}
                   aria-label={selectedCategoryDetails.category.isArchived ? '啟用分類' : '封存分類'}
                   disabled={busy}
-                  onClick={() => void handleToggleArchiveCategory(selectedCategoryDetails.category)}
+                  onClick={() =>
+                    askConfirm(
+                      selectedCategoryDetails.category.isArchived ? '啟用分類？' : '封存分類？',
+                      selectedCategoryDetails.category.isArchived
+                        ? `確定要啟用分類「${selectedCategoryDetails.category.name}」嗎？`
+                        : `確定要封存分類「${selectedCategoryDetails.category.name}」嗎？封存後記帳選單將不再顯示此分類，既有紀錄保留。`,
+                      selectedCategoryDetails.category.isArchived ? '確定啟用' : '確定封存',
+                      () => void handleToggleArchiveCategory(selectedCategoryDetails.category),
+                    )
+                  }
                 >
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <rect x="2" y="4" width="20" height="5" rx="2" />
@@ -3080,10 +3240,12 @@ function App() {
                   type="button"
                   className="sheet-close-btn"
                   aria-label="關閉"
-                  onClick={() => {
-                    setDetailCategoryId('')
-                    setEditingCatId(null)
-                  }}
+                  onClick={() =>
+                    confirmDiscardAndClose('分類明細', () => {
+                      setDetailCategoryId('')
+                      setEditingCatId(null)
+                    })
+                  }
                 >
                   ✕
                 </button>
@@ -3110,7 +3272,9 @@ function App() {
                 <button
                   type="button"
                   className="btn btn-outline btn-sm"
-                  onClick={() => setEditingCatId(null)}
+                  onClick={() =>
+                    confirmDiscardAndClose('編輯分類', () => setEditingCatId(null))
+                  }
                 >
                   取消
                 </button>
@@ -3239,9 +3403,6 @@ function App() {
           className="modal-backdrop"
           role="dialog"
           aria-modal="true"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setEditingTx(null)
-          }}
         >
           <form className="sheet-modal" onSubmit={handleSaveEditedTransaction}>
             <div className="sheet-header">
@@ -3250,7 +3411,9 @@ function App() {
                 type="button"
                 className="sheet-close-btn"
                 aria-label="關閉"
-                onClick={() => setEditingTx(null)}
+                onClick={() =>
+                  confirmDiscardAndClose('編輯紀錄', () => setEditingTx(null))
+                }
               >
                 ✕
               </button>
@@ -3354,8 +3517,14 @@ function App() {
             {editingTx.type === 'transfer' && (
               <div className="field">
                 <label htmlFor="edit-tx-rate">
-                  匯率（1 {accountsById.get(editTxAccountId)?.currency || 'TWD'} = ?{' '}
-                  {accountsById.get(editTxToAccountId)?.currency || ''}）
+                  匯率：{(Number(editTxAmount) || 0).toLocaleString()}{' '}
+                  {accountsById.get(editTxAccountId)?.currency || 'TWD'} ={' '}
+                  {(
+                    Math.round(
+                      (Number(editTxAmount) || 0) * (Number(editTxExchangeRate) || 0) * 100,
+                    ) / 100
+                  ).toLocaleString()}{' '}
+                  {accountsById.get(editTxToAccountId)?.currency || ''}
                 </label>
                 <input
                   id="edit-tx-rate"
@@ -3367,15 +3536,6 @@ function App() {
                   value={editTxExchangeRate}
                   onChange={(e) => setEditTxExchangeRate(e.target.value)}
                 />
-                <span className="helper">
-                  轉入金額約{' '}
-                  {formatMoney(
-                    Math.round(
-                      (Number(editTxAmount) || 0) * (Number(editTxExchangeRate) || 0) * 100,
-                    ) / 100,
-                    accountsById.get(editTxToAccountId)?.currency,
-                  )}
-                </span>
               </div>
             )}
             <div className="field">
@@ -3389,20 +3549,32 @@ function App() {
                 onChange={(e) => setEditTxNote(e.target.value)}
               />
             </div>
-            <button
-              type="button"
-              className="btn btn-outline"
-              disabled={busy}
-              onClick={() => handleCopyTransaction(editingTx)}
-            >
-              複製此筆快速記帳
-            </button>
+            <div className="row-2">
+              <button
+                type="button"
+                className="btn btn-outline"
+                disabled={busy}
+                onClick={() => handleCopyTransaction(editingTx)}
+              >
+                複製此筆快速記帳
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={busy}
+                onClick={() => handleDeleteTransaction(editingTx)}
+              >
+                刪除此筆
+              </button>
+            </div>
             <div className="row-2">
               <button
                 type="button"
                 className="btn btn-secondary"
                 disabled={busy}
-                onClick={() => setEditingTx(null)}
+                onClick={() =>
+                  confirmDiscardAndClose('編輯紀錄', () => setEditingTx(null))
+                }
               >
                 取消
               </button>
@@ -3420,6 +3592,7 @@ function App() {
           className="fab-add-btn"
           aria-label="新增記帳"
           onClick={() => {
+            resetAddTxForm()
             setDate(listFilterDate || getTodayDateString())
             setShowAddTxModal(true)
           }}
@@ -3436,9 +3609,6 @@ function App() {
           className="modal-backdrop"
           role="dialog"
           aria-modal="true"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setShowAddTxModal(false)
-          }}
         >
           <form className="sheet-modal" onSubmit={handleAddTransaction}>
             <div className="sheet-header">
@@ -3447,7 +3617,12 @@ function App() {
                 type="button"
                 className="sheet-close-btn"
                 aria-label="關閉"
-                onClick={() => setShowAddTxModal(false)}
+                onClick={() =>
+                  confirmDiscardAndClose('新增記帳', () => {
+                    resetAddTxForm()
+                    setShowAddTxModal(false)
+                  })
+                }
               >
                 ✕
               </button>
@@ -3503,7 +3678,7 @@ function App() {
                   className="picker-trigger"
                   onClick={() => {
                     setPickerSearch('')
-                    setPickerMode('category')
+                    setPickerSearch(''); setPickerMode('category')
                   }}
                 >
                   <span>
@@ -3526,7 +3701,7 @@ function App() {
                   className="picker-trigger"
                   onClick={() => {
                     setPickerSearch('')
-                    setPickerMode('account')
+                    setPickerSearch(''); setPickerMode('account')
                   }}
                 >
                   <span>{accountNameMap.get(accountId) || '請選擇帳戶'}</span>
@@ -3543,7 +3718,7 @@ function App() {
                     className="picker-trigger"
                     onClick={() => {
                       setPickerSearch('')
-                      setPickerMode('toAccount')
+                      setPickerSearch(''); setPickerMode('toAccount')
                     }}
                   >
                     <span>{accountNameMap.get(toAccountId) || '請選擇轉入帳戶'}</span>
@@ -3602,8 +3777,14 @@ function App() {
             {txType === 'transfer' && (
               <div className="field">
                 <label htmlFor="transfer-rate">
-                  匯率（1 {accountsById.get(accountId)?.currency || 'TWD'} = ?{' '}
-                  {accountsById.get(toAccountId)?.currency || ''}，預設 1）
+                  匯率：{(Number(amountInput) || 0).toLocaleString()}{' '}
+                  {accountsById.get(accountId)?.currency || 'TWD'} ={' '}
+                  {(
+                    Math.round(
+                      (Number(amountInput) || 0) * (Number(exchangeRateInput) || 0) * 100,
+                    ) / 100
+                  ).toLocaleString()}{' '}
+                  {accountsById.get(toAccountId)?.currency || ''}
                 </label>
                 <input
                   id="transfer-rate"
@@ -3616,15 +3797,6 @@ function App() {
                   value={exchangeRateInput}
                   onChange={(e) => setExchangeRateInput(e.target.value)}
                 />
-                <span className="helper">
-                  轉入金額約{' '}
-                  {formatMoney(
-                    Math.round(
-                      (Number(amountInput) || 0) * (Number(exchangeRateInput) || 0) * 100,
-                    ) / 100,
-                    accountsById.get(toAccountId)?.currency,
-                  )}
-                </span>
               </div>
             )}
 
@@ -3646,13 +3818,12 @@ function App() {
                 type="button"
                 className="btn btn-secondary"
                 disabled={busy}
-                onClick={() => {
-                  setAmountInput('')
-                  setFeeInput('')
-                  setExchangeRateInput('1')
-                  setNote('')
-                  setShowAddTxModal(false)
-                }}
+                onClick={() =>
+                  confirmDiscardAndClose('新增記帳', () => {
+                    resetAddTxForm()
+                    setShowAddTxModal(false)
+                  })
+                }
               >
                 取消
               </button>
@@ -3684,9 +3855,6 @@ function App() {
           className="modal-backdrop"
           role="dialog"
           aria-modal="true"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setPickerMode(null)
-          }}
         >
           <div className="sheet-modal">
             <div className="sheet-header">
@@ -3902,7 +4070,14 @@ function App() {
                 <button
                   type="button"
                   className="btn btn-outline btn-sm"
-                  onClick={() => setNoticeLog([])}
+                  onClick={() =>
+                    askConfirm(
+                      '清除提示紀錄？',
+                      '確定要清除本次開啟的全部提示紀錄嗎？',
+                      '確定清除',
+                      () => setNoticeLog([]),
+                    )
+                  }
                 >
                   清除
                 </button>
@@ -3958,9 +4133,6 @@ function App() {
           className="modal-backdrop"
           role="dialog"
           aria-modal="true"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setShowRecurringModal(false)
-          }}
         >
           <div className="sheet-modal">
             <div className="sheet-header">
@@ -3971,12 +4143,7 @@ function App() {
                     type="button"
                     className="btn btn-primary btn-sm"
                     onClick={() => {
-                      const defaultCat = firstSelectableCategoryName(categoriesList, recTxType)
-                      setEditingRecurringId(null)
-                      setRecAmount('')
-                      setRecDayOfMonth('')
-                      setRecNote('')
-                      setRecCategory(defaultCat)
+                      resetRecurringForm()
                       setShowAddRecurringForm(true)
                     }}
                   >
@@ -3987,7 +4154,17 @@ function App() {
                   type="button"
                   className="sheet-close-btn"
                   aria-label="關閉"
-                  onClick={() => setShowRecurringModal(false)}
+                  onClick={() => {
+                    if (showAddRecurringForm) {
+                      confirmDiscardAndClose('固定收支規則', () => {
+                        resetRecurringForm()
+                        setShowAddRecurringForm(false)
+                        setShowRecurringModal(false)
+                      })
+                    } else {
+                      setShowRecurringModal(false)
+                    }
+                  }}
                 >
                   ✕
                 </button>
@@ -4123,8 +4300,14 @@ function App() {
                 {recTxType === 'transfer' && (
                   <div className="field">
                     <label htmlFor="rec-rate">
-                      匯率（1 {accountsById.get(recAccountId)?.currency || 'TWD'} = ?{' '}
-                      {accountsById.get(recToAccountId)?.currency || ''}，預設 1）
+                      匯率：{(Number(recAmount) || 0).toLocaleString()}{' '}
+                      {accountsById.get(recAccountId)?.currency || 'TWD'} ={' '}
+                      {(
+                        Math.round(
+                          (Number(recAmount) || 0) * (Number(recExchangeRate) || 0) * 100,
+                        ) / 100
+                      ).toLocaleString()}{' '}
+                      {accountsById.get(recToAccountId)?.currency || ''}
                     </label>
                     <input
                       id="rec-rate"
@@ -4156,10 +4339,12 @@ function App() {
                   <button
                     type="button"
                     className="btn btn-secondary"
-                    onClick={() => {
-                      setEditingRecurringId(null)
-                      setShowAddRecurringForm(false)
-                    }}
+                    onClick={() =>
+                      confirmDiscardAndClose('固定收支規則', () => {
+                        resetRecurringForm()
+                        setShowAddRecurringForm(false)
+                      })
+                    }
                   >
                     取消
                   </button>
@@ -4253,7 +4438,14 @@ function App() {
                             type="button"
                             className="btn btn-danger btn-sm"
                             style={{ padding: '4px 8px', fontSize: '0.72rem' }}
-                            onClick={() => handleDeleteRecurringRule(rule.id)}
+                            onClick={() =>
+                              askConfirm(
+                                '刪除固定收支規則？',
+                                `確定要刪除這筆${TX_TYPE_LABELS[rule.txType]}規則（${formatMoney(rule.amount, accountsById.get(rule.accountId)?.currency)}）嗎？刪除後無法復原。`,
+                                '確定刪除',
+                                () => void handleDeleteRecurringRule(rule.id),
+                              )
+                            }
                           >
                             刪除
                           </button>
@@ -4273,9 +4465,6 @@ function App() {
           className="modal-backdrop"
           role="dialog"
           aria-modal="true"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setConfirmAction(null)
-          }}
         >
           <div className="sheet-modal">
             <div className="sheet-header">
@@ -4315,6 +4504,50 @@ function App() {
                 }}
               >
                 確定{confirmAction === 'signOut' ? '登出' : '清除'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {confirmDialog && (
+        <div
+          className="modal-backdrop confirm-backdrop"
+          role="alertdialog"
+          aria-modal="true"
+          aria-label={confirmDialog.title}
+        >
+          <div className="sheet-modal">
+            <div className="sheet-header">
+              <h2 className="card-title">{confirmDialog.title}</h2>
+              <button
+                type="button"
+                className="sheet-close-btn"
+                aria-label="關閉"
+                onClick={() => setConfirmDialog(null)}
+              >
+                ✕
+              </button>
+            </div>
+            <p className="helper">{confirmDialog.message}</p>
+            <div className="row-2">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setConfirmDialog(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => {
+                  const action = confirmDialog.onConfirm
+                  setConfirmDialog(null)
+                  void action()
+                }}
+              >
+                {confirmDialog.confirmLabel}
               </button>
             </div>
           </div>

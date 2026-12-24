@@ -86,6 +86,23 @@ export const ACCOUNT_TYPE_LABELS: Record<AccountType, string> = {
 }
 
 /** 帳戶建立時可選的幣別 */
+/** 幣別代碼對應的國家/地區輔助資訊（帳戶幣別選單顯示用） */
+export const CURRENCY_COUNTRY_LABELS: Record<string, string> = {
+  TWD: '台灣',
+  USD: '美國',
+  JPY: '日本',
+  EUR: '歐元區',
+  CNY: '中國',
+  HKD: '香港',
+  GBP: '英國',
+  AUD: '澳洲',
+  CAD: '加拿大',
+  KRW: '韓國',
+  SGD: '新加坡',
+  THB: '泰國',
+  VND: '越南',
+}
+
 export const CURRENCY_OPTIONS = [
   'TWD',
   'USD',

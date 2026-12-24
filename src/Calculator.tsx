@@ -75,9 +75,6 @@ export const Calculator = memo(function Calculator({
       role="dialog"
       aria-modal="true"
       style={{ zIndex: 60 }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose()
-      }}
     >
       <div className="sheet-modal calc-sheet">
         <div className="sheet-header">
