@@ -330,7 +330,15 @@ function App() {
   )
   const physicalAccounts = parentAccounts
   const virtualAccounts = activeAccounts.filter((a) => a.kind === 'virtual')
-  const virtualAccountsOf = (_physicalId: string) => virtualAccounts
+  /** 負債帳戶為扣項：餘額正數代表欠款，顯示與彙總時取負 */
+  const signedBalance = (acc: Account | undefined, bal: number) =>
+    acc?.type === 'liability' ? -bal : bal
+  /** 虛擬帳戶分資產/負債，不能橫跨正負項：依實體帳戶的正負項過濾 */
+  const virtualAccountsForPhysical = (physicalId: string) => {
+    const physical = accounts.find((a) => a.id === physicalId)
+    return virtualAccounts.filter((a) => !physical || a.type === physical.type)
+  }
+  const virtualAccountsOf = (physicalId: string) => virtualAccountsForPhysical(physicalId)
   const accountNameMap = useMemo(() => {
     return new Map(accounts.map((a) => [a.id, a.name]))
   }, [accounts])
@@ -1853,7 +1861,10 @@ function App() {
       return
     }
     const duplicated = accounts.some(
-      (a) => a.kind === accKind && a.name.trim().toLowerCase() === trimmedName.toLowerCase(),
+      (a) =>
+        a.kind === accKind &&
+        a.type === accType &&
+        a.name.trim().toLowerCase() === trimmedName.toLowerCase(),
     )
     if (duplicated) {
       showNotice({
@@ -1868,7 +1879,7 @@ function App() {
       name: trimmedName,
       kind: accKind,
       legacyParentId: '',
-      type: accKind === 'virtual' ? 'asset' : accType,
+      type: accType,
       initialBalance:
         accKind === 'virtual' ? 0 : Number.isFinite(parsedInitial) ? parsedInitial : 0,
       // 虛擬帳戶無幣別，記帳時繼承該筆交易的實體帳戶幣別
@@ -2030,7 +2041,7 @@ function App() {
     const duplicated = accounts.some(
       (a) =>
         a.id !== target.id &&
-        a.kind === target.kind &&
+        a.kind === target.kind && a.type === target.type &&
         a.name.trim().toLowerCase() === trimmed.toLowerCase(),
     )
     if (duplicated) {
@@ -2586,13 +2597,13 @@ function App() {
                           </div>
                           <div className="tx-meta">
                             {pairs.length > 0
-                              ? `未分配 ${formatMoney(unallocated, physical.currency)} · 依標籤分配至 ${pairs.length} 個虛擬帳戶 · ${physical.currency}`
+                              ? `未分配 ${formatMoney(signedBalance(physical, unallocated), physical.currency)} · 依標籤分配至 ${pairs.length} 個虛擬帳戶 · ${physical.currency}`
                               : `起始金額 ${formatMoney(physical.initialBalance, physical.currency)} · ${physical.currency}`}
                             {physical.note ? ` · ${physical.note}` : ''}
                           </div>
                         </div>
-                        <span className={`tx-amount ${physicalTotal < 0 ? 'expense' : 'income'}`}>
-                          {formatMoney(physicalTotal, physical.currency)}
+                        <span className={`tx-amount ${signedBalance(physical, physicalTotal) < 0 ? 'expense' : 'income'}`}>
+                          {formatMoney(signedBalance(physical, physicalTotal), physical.currency)}
                         </span>
                       </div>
                       {pairs.length > 0 && (
@@ -2612,8 +2623,8 @@ function App() {
                                 </div>
                                 <div className="tx-meta">虛擬帳戶標籤 · {pair.count} 筆</div>
                               </div>
-                              <span className={`tx-amount ${pair.balance < 0 ? 'expense' : 'income'}`}>
-                                {formatMoney(pair.balance, pair.currency)}
+                              <span className={`tx-amount ${signedBalance(physical, pair.balance) < 0 ? 'expense' : 'income'}`}>
+                                {formatMoney(signedBalance(physical, pair.balance), pair.currency)}
                               </span>
                             </div>
                           ))}
@@ -2627,10 +2638,11 @@ function App() {
           </section>
 
           <section className="card">
-            <h2 className="card-title">虛擬帳戶（跨實體帳戶總額）</h2>
+            <h2 className="card-title">{ACCOUNT_TYPE_LABELS[accViewType]}虛擬帳戶（跨實體帳戶總額）</h2>
             {(() => {
-              const virtuals = accounts.filter((a) => a.kind === 'virtual')
-              if (virtuals.length === 0) return <p className="helper">尚無虛擬帳戶。</p>
+              const virtuals = accounts.filter((a) => a.kind === 'virtual' && a.type === accViewType)
+              if (virtuals.length === 0)
+                return <p className="helper">尚無{ACCOUNT_TYPE_LABELS[accViewType]}虛擬帳戶。</p>
               const openDetail = (id: string) => {
                 setEditingAccId(null)
                 setAccDetailPeriodMode('month')
@@ -2663,9 +2675,12 @@ function App() {
                               <span className="tx-amount income">{formatMoney(0, 'TWD')}</span>
                             ) : (
                               currencies.map((currency) => {
-                                const total = pairs
-                                  .filter((pair) => pair.currency === currency)
-                                  .reduce((sum, pair) => sum + pair.balance, 0)
+                                const total = signedBalance(
+                                  virtual,
+                                  pairs
+                                    .filter((pair) => pair.currency === currency)
+                                    .reduce((sum, pair) => sum + pair.balance, 0),
+                                )
                                 return (
                                   <span
                                     key={currency}
@@ -2693,8 +2708,8 @@ function App() {
                                   </div>
                                   <div className="tx-meta">{pair.count} 筆交易標籤</div>
                                 </div>
-                                <span className={`tx-amount ${pair.balance < 0 ? 'expense' : 'income'}`}>
-                                  {formatMoney(pair.balance, pair.currency)}
+                                <span className={`tx-amount ${signedBalance(virtual, pair.balance) < 0 ? 'expense' : 'income'}`}>
+                                  {formatMoney(signedBalance(virtual, pair.balance), pair.currency)}
                                 </span>
                               </div>
                             ))}
@@ -2893,27 +2908,25 @@ function App() {
                 虛擬帳戶
               </button>
             </div>
-            {accKind === 'physical' && (
-              <div className="segmented segmented-2">
-                <button
-                  type="button"
-                  className={accType === 'asset' ? 'active income' : ''}
-                  onClick={() => setAccType('asset')}
-                >
-                  資產
-                </button>
-                <button
-                  type="button"
-                  className={accType === 'liability' ? 'active expense' : ''}
-                  onClick={() => setAccType('liability')}
-                >
-                  負債
-                </button>
-              </div>
-            )}
+            <div className="segmented segmented-2">
+              <button
+                type="button"
+                className={accType === 'asset' ? 'active income' : ''}
+                onClick={() => setAccType('asset')}
+              >
+                資產
+              </button>
+              <button
+                type="button"
+                className={accType === 'liability' ? 'active expense' : ''}
+                onClick={() => setAccType('liability')}
+              >
+                負債
+              </button>
+            </div>
             {accKind === 'virtual' && (
               <p className="helper">
-                虛擬帳戶與實體帳戶無從屬關係，記帳時以標籤方式配對統計；起始金額固定為零，幣別繼承該筆交易的實體帳戶。
+                虛擬帳戶與實體帳戶無從屬關係，記帳時以標籤方式配對統計；虛擬帳戶分資產/負債，不能橫跨正負項，記帳時只會列出與實體帳戶同正負項的虛擬帳戶。起始金額固定為零，幣別繼承該筆交易的實體帳戶。
               </p>
             )}
             <div className="field">
@@ -4147,7 +4160,7 @@ function App() {
                             ? toVirtualAccountId
                             : accountId
                     const isSelected = currentId === acc.id
-                    const bal = accountBalances.get(acc.id) ?? 0
+                    const bal = signedBalance(acc, accountBalances.get(acc.id) ?? 0)
                     const currency =
                       acc.kind === 'virtual'
                         ? accountsById.get(
@@ -4174,9 +4187,7 @@ function App() {
                       >
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
                           <span>{acc.name}</span>
-                          {acc.kind === 'physical' && (
-                            <span className="badge synced">{ACCOUNT_TYPE_LABELS[acc.type]}</span>
-                          )}
+                          <span className="badge synced">{ACCOUNT_TYPE_LABELS[acc.type]}</span>
                           <span className="badge">{currency || 'TWD'}</span>
                         </span>
                         <span className={`tx-amount ${bal < 0 ? 'expense' : 'income'}`}>

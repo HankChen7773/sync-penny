@@ -150,7 +150,7 @@ export function computeAggregates(
       currencyMap.set(currency, entry)
     }
     const bal = accountBalances.get(acc.id) ?? acc.initialBalance
-    if (acc.type === 'liability') entry.liabilities += bal
+    if (acc.type === 'liability') entry.liabilities -= bal // 負債為扣項：餘額以正數記錄欠款，彙總時扣除
     else entry.assets += bal
   }
   for (const entry of currencyMap.values()) {

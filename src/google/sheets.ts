@@ -935,9 +935,9 @@ export async function syncSummaryToSheet(
       acc.id,
       acc.name,
       acc.kind === 'virtual' ? '虛擬' : '實體',
-      acc.kind === 'virtual' ? '' : acc.type === 'liability' ? '負債' : '資產',
+      acc.type === 'liability' ? '負債' : '資產',
       acc.kind === 'virtual' ? '依交易實體帳戶' : acc.currency || 'TWD',
-      aggregates.accountBalances.get(acc.id) ?? 0,
+      (acc.type === 'liability' ? -1 : 1) * (aggregates.accountBalances.get(acc.id) ?? 0),
       acc.isArchived ? 'TRUE' : 'FALSE',
     ]),
     [],
@@ -953,7 +953,9 @@ export async function syncSummaryToSheet(
           balance: 0,
           count: 0,
         }
-        entry.balance += pair.balance
+        entry.balance +=
+          (accounts.find((a) => a.id === pair.virtualId)?.type === 'liability' ? -1 : 1) *
+          pair.balance
         entry.count += pair.count
         totals.set(key, entry)
       }
