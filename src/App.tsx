@@ -238,14 +238,19 @@ function App() {
     confirmLabel: string,
     onConfirm: () => void | Promise<void>,
   ) => setConfirmDialog({ title, message, confirmLabel, onConfirm })
-  /** 關閉新增/編輯頁前確認放棄未儲存內容 */
-  const confirmDiscardAndClose = (label: string, close: () => void) =>
+  /** 關閉新增/編輯頁前確認放棄未儲存內容；內容無異動時直接關閉不詢問 */
+  const confirmDiscardAndClose = (label: string, close: () => void, isDirty = true) => {
+    if (!isDirty) {
+      close()
+      return
+    }
     askConfirm(
       `放棄${label}？`,
       '目前輸入的內容尚未儲存，關閉後將被清除，下次打開不會殘留。確定要關閉嗎？',
       '放棄並關閉',
       close,
     )
+  }
 
   // Transaction form state
   const [txType, setTxType] = useState<TransactionType>('expense')
@@ -525,6 +530,43 @@ function App() {
     setRecDayOfMonth('')
     setRecNote('')
   }
+
+  // 表單開啟時的內容快照，用來判斷關閉前是否有異動（改了又改回去 = 無異動）
+  const addTxSnapshotRef = useRef('')
+  const editTxSnapshotRef = useRef('')
+  const addAccountSnapshotRef = useRef('')
+  const addCategorySnapshotRef = useRef('')
+  const recurringSnapshotRef = useRef('')
+  const addTxFormValue = () =>
+    JSON.stringify([txType, amountInput, category, date, accountId, toAccountId, feeInput, exchangeRateInput, note])
+  const editTxFormValue = () =>
+    JSON.stringify([editTxDate, editTxAmount, editTxCategory, editTxAccountId, editTxToAccountId, editTxNote, editTxExchangeRate])
+  const addAccountFormValue = () =>
+    JSON.stringify([accType, accParentId, accName, accCurrency, accInitialBalance, accNote])
+  const addCategoryFormValue = () =>
+    JSON.stringify([catManageType, newCatParentId, newCatName])
+  const recurringFormValue = () =>
+    JSON.stringify([recTxType, recCategory, recAmount, recAccountId, recToAccountId, recExchangeRate, recDayOfMonth, recNote])
+  useEffect(() => {
+    if (showAddTxModal) addTxSnapshotRef.current = addTxFormValue()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showAddTxModal])
+  useEffect(() => {
+    if (editingTx) editTxSnapshotRef.current = editTxFormValue()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editingTx])
+  useEffect(() => {
+    if (showAddAccountModal) addAccountSnapshotRef.current = addAccountFormValue()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showAddAccountModal])
+  useEffect(() => {
+    if (showAddCategoryModal) addCategorySnapshotRef.current = addCategoryFormValue()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showAddCategoryModal])
+  useEffect(() => {
+    if (showAddRecurringForm) recurringSnapshotRef.current = recurringFormValue()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showAddRecurringForm, editingRecurringId])
 
   const todayDayBtnRef = useRef<HTMLButtonElement | null>(null)
   const [scrollToTodayTick, setScrollToTodayTick] = useState(0)
@@ -2738,7 +2780,7 @@ function App() {
                   confirmDiscardAndClose('新增帳戶', () => {
                     resetAddAccountForm()
                     setShowAddAccountModal(false)
-                  })
+                  }, addAccountFormValue() !== addAccountSnapshotRef.current)
                 }
               >
                 ✕
@@ -2850,7 +2892,7 @@ function App() {
                   confirmDiscardAndClose('新增帳戶', () => {
                     resetAddAccountForm()
                     setShowAddAccountModal(false)
-                  })
+                  }, addAccountFormValue() !== addAccountSnapshotRef.current)
                 }
               >
                 取消
@@ -2880,7 +2922,7 @@ function App() {
                   confirmDiscardAndClose('新增分類', () => {
                     resetAddCategoryForm('')
                     setShowAddCategoryModal(false)
-                  })
+                  }, addCategoryFormValue() !== addCategorySnapshotRef.current)
                 }
               >
                 ✕
@@ -2946,7 +2988,7 @@ function App() {
                   confirmDiscardAndClose('新增分類', () => {
                     resetAddCategoryForm('')
                     setShowAddCategoryModal(false)
-                  })
+                  }, addCategoryFormValue() !== addCategorySnapshotRef.current)
                 }
               >
                 取消
@@ -3058,7 +3100,7 @@ function App() {
                     type="button"
                     className="btn btn-secondary"
                     onClick={() =>
-                      confirmDiscardAndClose('編輯帳戶', () => setEditingAccId(null))
+                      confirmDiscardAndClose('編輯帳戶', () => setEditingAccId(null), editingAccName !== selectedAccountDetails.account.name || editingAccNote !== (selectedAccountDetails.account.note || ''))
                     }
                   >
                     取消
@@ -3311,7 +3353,7 @@ function App() {
                   type="button"
                   className="btn btn-outline btn-sm"
                   onClick={() =>
-                    confirmDiscardAndClose('編輯分類', () => setEditingCatId(null))
+                    confirmDiscardAndClose('編輯分類', () => setEditingCatId(null), editingCatName !== selectedCategoryDetails.category.name)
                   }
                 >
                   取消
@@ -3471,7 +3513,7 @@ function App() {
                   className="sheet-close-btn"
                   aria-label="關閉"
                   onClick={() =>
-                    confirmDiscardAndClose('編輯紀錄', () => setEditingTx(null))
+                    confirmDiscardAndClose('編輯紀錄', () => setEditingTx(null), editTxFormValue() !== editTxSnapshotRef.current)
                   }
                 >
                   ✕
@@ -3615,7 +3657,7 @@ function App() {
                 className="btn btn-secondary"
                 disabled={busy}
                 onClick={() =>
-                  confirmDiscardAndClose('編輯紀錄', () => setEditingTx(null))
+                  confirmDiscardAndClose('編輯紀錄', () => setEditingTx(null), editTxFormValue() !== editTxSnapshotRef.current)
                 }
               >
                 取消
@@ -3662,7 +3704,7 @@ function App() {
                   confirmDiscardAndClose('新增記帳', () => {
                     resetAddTxForm()
                     setShowAddTxModal(false)
-                  })
+                  }, addTxFormValue() !== addTxSnapshotRef.current)
                 }
               >
                 ✕
@@ -3863,7 +3905,7 @@ function App() {
                   confirmDiscardAndClose('新增記帳', () => {
                     resetAddTxForm()
                     setShowAddTxModal(false)
-                  })
+                  }, addTxFormValue() !== addTxSnapshotRef.current)
                 }
               >
                 取消
@@ -4249,7 +4291,7 @@ function App() {
                         resetRecurringForm()
                         setShowAddRecurringForm(false)
                         setShowRecurringModal(false)
-                      })
+                      }, recurringFormValue() !== recurringSnapshotRef.current)
                     } else {
                       setShowRecurringModal(false)
                     }
@@ -4432,7 +4474,7 @@ function App() {
                       confirmDiscardAndClose('固定收支規則', () => {
                         resetRecurringForm()
                         setShowAddRecurringForm(false)
-                      })
+                      }, recurringFormValue() !== recurringSnapshotRef.current)
                     }
                   >
                     取消
