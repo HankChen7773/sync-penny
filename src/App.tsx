@@ -211,6 +211,13 @@ const SettingsIcon = () => (
   </svg>
 )
 
+const RefreshIcon = () => (
+  <svg {...iconProps}>
+    <path d="M23 4v6h-6M1 20v-6h6" />
+    <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+  </svg>
+)
+
 function App() {
   const [tab, setTab] = useState<Tab>('list')
   const [accounts, setAccounts] = useState<Account[]>(() => loadAccounts())
@@ -4493,6 +4500,15 @@ function App() {
                     ? '重新授權 Google'
                     : '使用 Google 登入（一鍵完成設定）'}
               </button>
+              <button
+                type="button"
+                className="icon-btn"
+                title="重新整理（強制檢查新版）"
+                aria-label="重新整理（強制檢查新版）"
+                onClick={() => void handleForceRefresh()}
+              >
+                <RefreshIcon />
+              </button>
               {isAuthValid && (
                 <button
                   type="button"
@@ -4566,33 +4582,6 @@ function App() {
                 onClick={() => setShowInvoiceModal(true)}
               >
                 <SettingsIcon />
-              </button>
-            </div>
-          </section>
-
-          <section className="card">
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: '8px',
-              }}
-            >
-              <div>
-                <h2 className="card-title" style={{ marginBottom: 0 }}>
-                  服務更新
-                </h2>
-                <p className="helper" style={{ marginTop: '4px' }}>
-                  強制檢查新版並重新載入，帳本與本機資料不受影響。
-                </p>
-              </div>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={() => void handleForceRefresh()}
-              >
-                重新整理
               </button>
             </div>
           </section>
