@@ -204,6 +204,13 @@ const PlayIcon = () => (
   </svg>
 )
 
+const SettingsIcon = () => (
+  <svg {...iconProps}>
+    <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3" />
+    <path d="M1 14h6M9 8h6M17 16h6" />
+  </svg>
+)
+
 function App() {
   const [tab, setTab] = useState<Tab>('list')
   const [accounts, setAccounts] = useState<Account[]>(() => loadAccounts())
@@ -486,6 +493,7 @@ function App() {
   const [showAddCategoryModal, setShowAddCategoryModal] = useState(false)
   const [showAddTxModal, setShowAddTxModal] = useState(false)
   const [showRecurringModal, setShowRecurringModal] = useState(false)
+  const [showInvoiceModal, setShowInvoiceModal] = useState(false)
   const [showAddRecurringForm, setShowAddRecurringForm] = useState(false)
   const [editingRecurringId, setEditingRecurringId] = useState<string | null>(null)
   const [recTxType, setRecTxType] = useState<TransactionType>('expense')
@@ -4517,70 +4525,6 @@ function App() {
           </section>
 
           <section className="card">
-            <h2 className="card-title">雲端發票同步</h2>
-            <p className="helper">
-              進入服務時自動透過 Apps Script 撈取發票存摺載具發票到 CloudInvoices 分頁
-              （分類固定「載具匯入」，未入帳項目會顯示在明細列表）。
-              {config.invoiceScriptUrl
-                ? ` 已設定 Web App${config.invoiceLastSyncAt ? `，上次同步 ${new Date(config.invoiceLastSyncAt).toLocaleString('zh-TW')}` : ''}。`
-                : ' 尚未設定 Web App URL。'}
-            </p>
-            <div className="field">
-              <label htmlFor="invoice-script-url">Apps Script Web App URL</label>
-              <input
-                id="invoice-script-url"
-                className="input"
-                placeholder={config.invoiceScriptUrl ? '已設定（重新貼上可覆蓋）' : 'https://script.google.com/macros/s/.../exec'}
-                value={invoiceScriptUrlInput}
-                onChange={(e) => setInvoiceScriptUrlInput(e.target.value)}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="invoice-trigger-token">觸發密鑰（與 Apps Script 指令碼屬性 TRIGGER_TOKEN 一致）</label>
-              <input
-                id="invoice-trigger-token"
-                className="input"
-                type="password"
-                placeholder={config.invoiceTriggerToken ? '已設定（重新輸入可覆蓋）' : '自訂一組密鑰'}
-                value={invoiceTokenInput}
-                onChange={(e) => setInvoiceTokenInput(e.target.value)}
-              />
-            </div>
-            <div style={{ display: 'flex', gap: '8px' }}>
-              <button type="button" className="btn btn-primary btn-sm" onClick={handleSaveInvoiceSettings}>
-                儲存設定
-              </button>
-              <button
-                type="button"
-                className="btn btn-outline btn-sm"
-                disabled={busy || !config.invoiceScriptUrl}
-                onClick={() => triggerInvoiceSync(true)}
-              >
-                立即同步發票
-              </button>
-            </div>
-            <div className="field" style={{ marginTop: '12px' }}>
-              <label htmlFor="invoice-key">更新發票金鑰（換發時貼上新的 inv_ 金鑰，送至 Apps Script 儲存）</label>
-              <input
-                id="invoice-key"
-                className="input"
-                type="password"
-                placeholder="inv_..."
-                value={invoiceKeyInput}
-                onChange={(e) => setInvoiceKeyInput(e.target.value)}
-              />
-            </div>
-            <button
-              type="button"
-              className="btn btn-outline btn-sm"
-              disabled={busy || !invoiceKeyInput.trim()}
-              onClick={handleUpdateInvoiceKey}
-            >
-              更新金鑰
-            </button>
-          </section>
-
-          <section className="card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
               <div>
                 <h2 className="card-title" style={{ marginBottom: '4px' }}>固定收支排程</h2>
@@ -4590,14 +4534,38 @@ function App() {
               </div>
               <button
                 type="button"
-                className="btn btn-primary btn-sm"
+                className="icon-btn icon-btn-primary"
+                title="管理固定收支排程"
+                aria-label="管理固定收支排程"
                 onClick={() => {
                   setEditingRecurringId(null)
                   setShowAddRecurringForm(false)
                   setShowRecurringModal(true)
                 }}
               >
-                管理
+                <SettingsIcon />
+              </button>
+            </div>
+          </section>
+
+          <section className="card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+              <div>
+                <h2 className="card-title" style={{ marginBottom: '4px' }}>雲端發票同步</h2>
+                <p className="helper" style={{ marginBottom: 0 }}>
+                  {config.invoiceScriptUrl
+                    ? `已設定 Web App${config.invoiceLastSyncAt ? `，上次同步 ${new Date(config.invoiceLastSyncAt).toLocaleString('zh-TW')}` : ''}。`
+                    : '尚未設定 Web App URL。'}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="icon-btn icon-btn-primary"
+                title="管理雲端發票同步"
+                aria-label="管理雲端發票同步"
+                onClick={() => setShowInvoiceModal(true)}
+              >
+                <SettingsIcon />
               </button>
             </div>
           </section>
@@ -4644,7 +4612,9 @@ function App() {
               {noticeLog.length > 0 && (
                 <button
                   type="button"
-                  className="btn btn-outline btn-sm"
+                  className="icon-btn icon-btn-danger"
+                  title="清除提示紀錄"
+                  aria-label="清除提示紀錄"
                   onClick={() =>
                     askConfirm(
                       '清除提示紀錄？',
@@ -4654,7 +4624,7 @@ function App() {
                     )
                   }
                 >
-                  清除
+                  <TrashIcon />
                 </button>
               )}
             </div>
@@ -4701,6 +4671,84 @@ function App() {
             )}
           </section>
         </>
+      )}
+
+      {showInvoiceModal && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <div className="sheet-modal">
+            <div className="sheet-header">
+              <h2 className="card-title">雲端發票同步</h2>
+              <button
+                type="button"
+                className="icon-btn sheet-close-btn"
+                aria-label="關閉"
+                onClick={() => setShowInvoiceModal(false)}
+              >
+                ✕
+              </button>
+            </div>
+          <p className="helper">
+            進入服務時自動透過 Apps Script 撈取發票存摺載具發票到 CloudInvoices 分頁
+            （分類固定「載具匯入」，未入帳項目會顯示在明細列表）。
+            {config.invoiceScriptUrl
+              ? ` 已設定 Web App${config.invoiceLastSyncAt ? `，上次同步 ${new Date(config.invoiceLastSyncAt).toLocaleString('zh-TW')}` : ''}。`
+              : ' 尚未設定 Web App URL。'}
+          </p>
+          <div className="field">
+            <label htmlFor="invoice-script-url">Apps Script Web App URL</label>
+            <input
+              id="invoice-script-url"
+              className="input"
+              placeholder={config.invoiceScriptUrl ? '已設定（重新貼上可覆蓋）' : 'https://script.google.com/macros/s/.../exec'}
+              value={invoiceScriptUrlInput}
+              onChange={(e) => setInvoiceScriptUrlInput(e.target.value)}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="invoice-trigger-token">觸發密鑰（與 Apps Script 指令碼屬性 TRIGGER_TOKEN 一致）</label>
+            <input
+              id="invoice-trigger-token"
+              className="input"
+              type="password"
+              placeholder={config.invoiceTriggerToken ? '已設定（重新輸入可覆蓋）' : '自訂一組密鑰'}
+              value={invoiceTokenInput}
+              onChange={(e) => setInvoiceTokenInput(e.target.value)}
+            />
+          </div>
+          <div style={{ display: 'flex', gap: '8px' }}>
+            <button type="button" className="btn btn-primary btn-sm" onClick={handleSaveInvoiceSettings}>
+              儲存設定
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              disabled={busy || !config.invoiceScriptUrl}
+              onClick={() => triggerInvoiceSync(true)}
+            >
+              立即同步發票
+            </button>
+          </div>
+          <div className="field" style={{ marginTop: '12px' }}>
+            <label htmlFor="invoice-key">更新發票金鑰（換發時貼上新的 inv_ 金鑰，送至 Apps Script 儲存）</label>
+            <input
+              id="invoice-key"
+              className="input"
+              type="password"
+              placeholder="inv_..."
+              value={invoiceKeyInput}
+              onChange={(e) => setInvoiceKeyInput(e.target.value)}
+            />
+          </div>
+          <button
+            type="button"
+            className="btn btn-outline btn-sm"
+            disabled={busy || !invoiceKeyInput.trim()}
+            onClick={handleUpdateInvoiceKey}
+          >
+            更新金鑰
+          </button>
+          </div>
+        </div>
       )}
 
       {showRecurringModal && (
