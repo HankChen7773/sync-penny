@@ -3554,7 +3554,11 @@ function App() {
                     const accountLabel = txAccountLabel(tx)
 
                     return (
-                      <div key={tx.id} className="tx-item">
+                      <div
+                        key={tx.id}
+                        className="tx-item tx-item-clickable"
+                        onClick={() => openEditTransactionModal(tx)}
+                      >
                         <div className="tx-left">
                           <div className="tx-title">
                             <span>{tx.category}</span>
@@ -3777,7 +3781,11 @@ function App() {
                   {selectedCategoryDetails.items.map((tx) => {
                     const accountLabel = txAccountLabel(tx)
                     return (
-                      <div key={tx.id} className="tx-item">
+                      <div
+                        key={tx.id}
+                        className="tx-item tx-item-clickable"
+                        onClick={() => openEditTransactionModal(tx)}
+                      >
                         <div className="tx-left">
                           <div className="tx-title">
                             <span>{tx.category}</span>
