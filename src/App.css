@@ -1287,3 +1287,16 @@ button,
 /* 非 x 旁邊的 + 按鈕：圓潤方形 */
 .icon-btn-primary { border-radius:12px; }
 .fab-add-btn { border-radius:16px; }
+
+
+/* 備註欄位：五行高，內容超過可捲動查看 */
+textarea.note-textarea {
+  height: auto;
+  min-height: calc(1.5em * 5 + 20px);
+  max-height: calc(1.5em * 5 + 20px);
+  line-height: 1.5;
+  overflow-y: auto;
+  resize: vertical;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

@@ -3186,14 +3186,14 @@ function App() {
             )}
             <div className="field">
               <label htmlFor="acc-note">備註（選填）</label>
-              <input
+              <textarea
                 id="acc-note"
-                className="input"
-                type="text"
+                className="input note-textarea"
+                rows={5}
                 placeholder="例如：卡號末四碼"
                 value={accNote}
                 onChange={(e) => setAccNote(e.target.value)}
-              />
+              ></textarea>
             </div>
             <div className="row-2">
               <button
@@ -3394,15 +3394,14 @@ function App() {
                 </div>
                 <div className="field">
                   <label htmlFor="edit-acc-note">備註</label>
-                  <input
+                  <textarea
                     id="edit-acc-note"
-                    className="input"
-                    type="text"
-                    maxLength={120}
+                    className="input note-textarea"
+                    rows={5}
                     placeholder="例如：卡號末四碼"
                     value={editingAccNote}
                     onChange={(e) => setEditingAccNote(e.target.value)}
-                  />
+                  ></textarea>
                 </div>
                 <p className="helper">
                   {selectedAccountDetails.account.kind === 'virtual'
@@ -3966,14 +3965,13 @@ function App() {
             )}
             <div className="field">
               <label htmlFor="edit-tx-note">備註（選填）</label>
-              <input
+              <textarea
                 id="edit-tx-note"
-                className="input"
-                type="text"
-                maxLength={120}
+                className="input note-textarea"
+                rows={5}
                 value={editTxNote}
                 onChange={(e) => setEditTxNote(e.target.value)}
-              />
+              ></textarea>
             </div>
             <div className="row-2">
               <button
@@ -4223,15 +4221,14 @@ function App() {
 
             <div className="field">
               <label htmlFor="note">備註（選填）</label>
-              <input
+              <textarea
                 id="note"
-                className="input"
-                type="text"
-                maxLength={120}
+                className="input note-textarea"
+                rows={5}
                 placeholder="例如：午餐便當"
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
-              />
+              ></textarea>
             </div>
 
             <div className="row-2">
@@ -4891,15 +4888,14 @@ function App() {
 
                 <div className="field">
                   <label htmlFor="rec-note">備註（選填）</label>
-                  <input
+                  <textarea
                     id="rec-note"
-                    className="input"
-                    type="text"
-                    maxLength={40}
+                    className="input note-textarea"
+                    rows={5}
                     placeholder="例如 房租、電信費、每月定期定額"
                     value={recNote}
                     onChange={(e) => setRecNote(e.target.value)}
-                  />
+                  ></textarea>
                 </div>
 
                 <div className="row-2">
