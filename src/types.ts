@@ -18,6 +18,7 @@ export interface Transaction {
   date: string
   type: TransactionType
   category: string
+  /** 支出/收入金額，或轉帳的「轉出」金額（以 currency 計） */
   amount: number
   accountId: string
   toAccountId?: string
@@ -25,11 +26,23 @@ export interface Transaction {
   createdAt: string
   relatedId?: string
   synced: boolean
+  /** 交易幣別，記帳時依帳戶幣別自動帶入；舊紀錄可能為空字串 */
+  currency: string
+  /** 轉帳的轉入幣別（依轉入帳戶幣別帶入） */
+  toCurrency?: string
+  /** 轉帳匯率：1 單位轉出幣別 = exchangeRate 單位轉入幣別，預設 1 */
+  exchangeRate?: number
+  /** 轉帳實際轉入金額 = amount * exchangeRate */
+  toAmount?: number
 }
 
 export interface CategoryItem {
   id: string
   name: string
+  /**
+   * 空字串 = 母分類。母分類只負責把同一領域的子分類匯集在一起，
+   * 本身不能被選來記帳；只有子分類（parentId 有值）可以被選擇。
+   */
   parentId?: string
   txType: TransactionType
   isArchived: boolean
@@ -52,6 +65,8 @@ export interface RecurringRule {
   note: string
   lastPostedMonth: string
   isActive: boolean
+  /** 轉帳規則的匯率（1 轉出幣別 = exchangeRate 轉入幣別），預設 1 */
+  exchangeRate?: number
 }
 
 export interface SyncConfig {
@@ -62,12 +77,30 @@ export interface SyncConfig {
   accountsSheetName: string
   categoriesSheetName: string
   recurringSheetName: string
+  summarySheetName: string
 }
 
 export const ACCOUNT_TYPE_LABELS: Record<AccountType, string> = {
   asset: '資產',
   liability: '負債',
 }
+
+/** 帳戶建立時可選的幣別 */
+export const CURRENCY_OPTIONS = [
+  'TWD',
+  'USD',
+  'JPY',
+  'EUR',
+  'CNY',
+  'HKD',
+  'GBP',
+  'AUD',
+  'CAD',
+  'KRW',
+  'SGD',
+  'THB',
+  'VND',
+] as const
 
 export const DEFAULT_ACCOUNTS: Account[] = [
   {
@@ -81,38 +114,55 @@ export const DEFAULT_ACCOUNTS: Account[] = [
   },
 ]
 
-export const EXPENSE_CATEGORIES = [
-  '餐飲',
-  '交通',
-  '購物',
-  '日用品',
-  '娛樂',
-  '醫療',
-  '房租水電',
-  '其他',
-] as const
-
-export const INCOME_CATEGORIES = [
-  '薪資',
-  '獎金',
-  '投資',
-  '兼職',
-  '其他',
-] as const
-
-export const DEFAULT_CATEGORIES: CategoryItem[] = [
-  ...EXPENSE_CATEGORIES.map((name, idx) => ({
-    id: `CAT-EXP-${idx + 1}`,
-    name,
-    txType: 'expense' as const,
-    isArchived: false,
-    sortOrder: idx + 1,
-  })),
-  ...INCOME_CATEGORIES.map((name, idx) => ({
-    id: `CAT-INC-${idx + 1}`,
-    name,
-    txType: 'income' as const,
-    isArchived: false,
-    sortOrder: idx + 1,
-  })),
+/**
+ * 預設分類：母分類（不可選）底下掛子分類（可選）。
+ * 交易紀錄存的是子分類名稱。
+ */
+export const DEFAULT_CATEGORY_GROUPS: Array<{
+  txType: TransactionType
+  parent: string
+  children: string[]
+}> = [
+  { txType: 'expense', parent: '餐飲', children: ['早餐', '午餐', '晚餐', '飲料零食'] },
+  { txType: 'expense', parent: '交通', children: ['大眾運輸', '計程車叫車', '油資', '停車費'] },
+  { txType: 'expense', parent: '購物', children: ['服飾', '3C用品', '家電', '其他購物'] },
+  { txType: 'expense', parent: '日用品', children: ['超市雜貨', '生活用品'] },
+  { txType: 'expense', parent: '娛樂', children: ['影音訂閱', '遊戲', '旅遊'] },
+  { txType: 'expense', parent: '醫療', children: ['門診', '藥品'] },
+  { txType: 'expense', parent: '房租水電', children: ['房租', '水電瓦斯', '網路電信'] },
+  { txType: 'expense', parent: '其他', children: ['手續費', '其他支出'] },
+  { txType: 'income', parent: '薪資', children: ['月薪', '加班費'] },
+  { txType: 'income', parent: '獎金', children: ['年終獎金', '績效獎金'] },
+  { txType: 'income', parent: '投資', children: ['股息', '利息', '資本利得'] },
+  { txType: 'income', parent: '兼職', children: ['兼職收入'] },
+  { txType: 'income', parent: '其他', children: ['其他收入'] },
 ]
+
+export const DEFAULT_CATEGORIES: CategoryItem[] = (() => {
+  const result: CategoryItem[] = []
+  let expOrder = 0
+  let incOrder = 0
+  for (const group of DEFAULT_CATEGORY_GROUPS) {
+    const isExpense = group.txType === 'expense'
+    const parentId = `CAT-${isExpense ? 'EXP' : 'INC'}-P-${group.parent}`
+    result.push({
+      id: parentId,
+      name: group.parent,
+      parentId: '',
+      txType: group.txType,
+      isArchived: false,
+      sortOrder: isExpense ? ++expOrder : ++incOrder,
+    })
+    for (const child of group.children) {
+      result.push({
+        id: `CAT-${isExpense ? 'EXP' : 'INC'}-${child}`,
+        name: child,
+        parentId,
+        txType: group.txType,
+        isArchived: false,
+        sortOrder: isExpense ? ++expOrder : ++incOrder,
+      })
+    }
+  }
+  return result
+})()

@@ -1,4 +1,5 @@
 import { createDefaultAccounts, createDefaultCategories } from '../id'
+import { txToAmount, type Aggregates } from '../aggregates'
 import {
   type Account,
   type AccountType,
@@ -22,6 +23,10 @@ export const SHEET_HEADERS = [
   '備註',
   '建立時間',
   '關聯單號',
+  '幣別',
+  '轉入幣別',
+  '匯率',
+  '轉入金額',
 ]
 
 export const ACCOUNT_HEADERS = [
@@ -55,6 +60,7 @@ export const RECURRING_HEADERS = [
   '備註',
   '上次入帳月份',
   '啟用',
+  '匯率',
 ]
 
 async function parseGoogleResponse<T>(res: Response): Promise<T> {
@@ -101,6 +107,7 @@ export async function findOrCreateSyncPennySpreadsheet(
   accountsSheetName = 'Accounts',
   categoriesSheetName = 'Categories',
   recurringSheetName = 'Recurring',
+  summarySheetName = 'Summary',
 ): Promise<{
   spreadsheetId: string
   spreadsheetTitle: string
@@ -108,6 +115,7 @@ export async function findOrCreateSyncPennySpreadsheet(
   accountsSheetName: string
   categoriesSheetName: string
   recurringSheetName: string
+  summarySheetName: string
   created: boolean
   accounts?: Account[]
   categories?: CategoryItem[]
@@ -117,6 +125,7 @@ export async function findOrCreateSyncPennySpreadsheet(
     await ensureSheetTabExists(accessToken, existing.spreadsheetId, accountsSheetName)
     await ensureSheetTabExists(accessToken, existing.spreadsheetId, categoriesSheetName)
     await ensureSheetTabExists(accessToken, existing.spreadsheetId, recurringSheetName)
+    await ensureSheetTabExists(accessToken, existing.spreadsheetId, summarySheetName)
     await writeHeaderRow(accessToken, existing.spreadsheetId, sheetName, SHEET_HEADERS)
     await writeHeaderRow(accessToken, existing.spreadsheetId, recurringSheetName, RECURRING_HEADERS)
     return {
@@ -126,6 +135,7 @@ export async function findOrCreateSyncPennySpreadsheet(
       accountsSheetName,
       categoriesSheetName,
       recurringSheetName,
+      summarySheetName,
       created: false,
     }
   }
@@ -137,6 +147,7 @@ export async function findOrCreateSyncPennySpreadsheet(
     accountsSheetName,
     categoriesSheetName,
     recurringSheetName,
+    summarySheetName,
   )
   return { ...created, created: true }
 }
@@ -148,6 +159,7 @@ export async function createSyncPennySpreadsheet(
   accountsSheetName = 'Accounts',
   categoriesSheetName = 'Categories',
   recurringSheetName = 'Recurring',
+  summarySheetName = 'Summary',
   initialAccounts: Account[] = createDefaultAccounts(),
   initialCategories: CategoryItem[] = createDefaultCategories(),
 ): Promise<{
@@ -157,6 +169,7 @@ export async function createSyncPennySpreadsheet(
   accountsSheetName: string
   categoriesSheetName: string
   recurringSheetName: string
+  summarySheetName: string
   accounts: Account[]
   categories: CategoryItem[]
 }> {
@@ -173,6 +186,7 @@ export async function createSyncPennySpreadsheet(
         { properties: { title: accountsSheetName } },
         { properties: { title: categoriesSheetName } },
         { properties: { title: recurringSheetName } },
+        { properties: { title: summarySheetName } },
       ],
     }),
   })
@@ -204,6 +218,7 @@ export async function createSyncPennySpreadsheet(
     accountsSheetName,
     categoriesSheetName,
     recurringSheetName,
+    summarySheetName,
     accounts: initialAccounts,
     categories: initialCategories,
   }
@@ -251,7 +266,7 @@ export async function writeHeaderRow(
   sheetName: string,
   headers: string[],
 ): Promise<void> {
-  const lastCol = String.fromCharCode(64 + headers.length)
+  const lastCol = headers.length <= 26 ? String.fromCharCode(64 + headers.length) : 'Z'
   const range = `${sheetName}!A1:${lastCol}1`
   const res = await fetch(
     `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
@@ -396,16 +411,9 @@ export async function fetchAccountsFromSheet(
     })
 }
 
-export async function appendTransactionsToSheet(
-  accessToken: string,
-  spreadsheetId: string,
-  sheetName: string,
-  transactions: Transaction[],
-): Promise<void> {
-  if (transactions.length === 0) return
-
-  const range = `${sheetName}!A:J`
-  const values = transactions.map((tx) => [
+function transactionToRow(tx: Transaction): Array<string | number> {
+  const isTransfer = tx.type === 'transfer'
+  return [
     tx.id,
     tx.date,
     tx.type === 'expense' ? '支出' : tx.type === 'income' ? '收入' : '轉帳',
@@ -416,7 +424,23 @@ export async function appendTransactionsToSheet(
     tx.note,
     tx.createdAt,
     tx.relatedId || '',
-  ])
+    tx.currency || '',
+    isTransfer ? tx.toCurrency || '' : '',
+    isTransfer ? tx.exchangeRate ?? 1 : '',
+    isTransfer ? txToAmount(tx) : '',
+  ]
+}
+
+export async function appendTransactionsToSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  sheetName: string,
+  transactions: Transaction[],
+): Promise<void> {
+  if (transactions.length === 0) return
+
+  const range = `${sheetName}!A:N`
+  const values = transactions.map(transactionToRow)
 
   const res = await fetch(
     `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
@@ -458,21 +482,8 @@ export async function updateTransactionInSheet(
   if (rowIndex === -1) return false
 
   const rowNumber = rowIndex + 2
-  const updateRange = `${sheetName}!A${rowNumber}:J${rowNumber}`
-  const values = [
-    [
-      tx.id,
-      tx.date,
-      tx.type === 'expense' ? '支出' : tx.type === 'income' ? '收入' : '轉帳',
-      tx.category,
-      tx.amount,
-      tx.accountId,
-      tx.toAccountId || '',
-      tx.note,
-      tx.createdAt,
-      tx.relatedId || '',
-    ],
-  ]
+  const updateRange = `${sheetName}!A${rowNumber}:N${rowNumber}`
+  const values = [transactionToRow(tx)]
 
   await parseGoogleResponse(
     await fetch(
@@ -500,7 +511,7 @@ export async function fetchTransactionsFromSheet(
   spreadsheetId: string,
   sheetName: string,
 ): Promise<Transaction[]> {
-  const range = `${sheetName}!A2:J`
+  const range = `${sheetName}!A2:N`
   const res = await fetch(
     `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
     {
@@ -536,6 +547,14 @@ export async function fetchTransactionsFromSheet(
         createdAt: hasNineOrMoreCols ? row[8] || '' : row[7] || '',
         relatedId: row[9] || '',
         synced: true,
+        currency: row[10]?.trim() || '',
+        toCurrency: row[11]?.trim() || '',
+        exchangeRate:
+          row[12] !== undefined && Number(row[12]) > 0 ? Number(row[12]) : undefined,
+        toAmount:
+          row[13] !== undefined && row[13] !== '' && Number.isFinite(Number(row[13]))
+            ? Number(row[13])
+            : undefined,
       }
     })
 }
@@ -710,7 +729,7 @@ export async function syncRecurringToSheet(
 ): Promise<void> {
   await ensureSheetTabExists(accessToken, spreadsheetId, recurringSheetName)
 
-  const clearRange = `${recurringSheetName}!A:J`
+  const clearRange = `${recurringSheetName}!A:K`
   await parseGoogleResponse(
     await fetch(
       `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(clearRange)}:clear`,
@@ -736,10 +755,11 @@ export async function syncRecurringToSheet(
       rule.note || '',
       rule.lastPostedMonth || '',
       rule.isActive ? 'TRUE' : 'FALSE',
+      rule.txType === 'transfer' ? rule.exchangeRate ?? 1 : '',
     ]),
   ]
 
-  const range = `${recurringSheetName}!A1:J${rows.length}`
+  const range = `${recurringSheetName}!A1:K${rows.length}`
   await parseGoogleResponse(
     await fetch(
       `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
@@ -766,7 +786,7 @@ export async function fetchRecurringFromSheet(
 ): Promise<RecurringRule[]> {
   await ensureSheetTabExists(accessToken, spreadsheetId, recurringSheetName)
   await writeHeaderRow(accessToken, spreadsheetId, recurringSheetName, RECURRING_HEADERS)
-  const range = `${recurringSheetName}!A2:J`
+  const range = `${recurringSheetName}!A2:K`
   const res = await fetch(
     `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
     {
@@ -807,6 +827,78 @@ export async function fetchRecurringFromSheet(
         note: row[7] || '',
         lastPostedMonth: row[8]?.trim() || '',
         isActive: String(row[9] ?? 'TRUE').toUpperCase() !== 'FALSE',
+        exchangeRate:
+          row[10] !== undefined && Number(row[10]) > 0 ? Number(row[10]) : undefined,
       }
     })
+}
+
+/**
+ * 把帳戶餘額與分類總額彙總寫到 Summary 分頁（項目 11）。
+ * 這張表是唯讀彙總，隨交易/帳戶/分類變動更新，方便直接在試算表查總額。
+ */
+export async function syncSummaryToSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  summarySheetName: string,
+  accounts: Account[],
+  aggregates: Aggregates,
+): Promise<void> {
+  await ensureSheetTabExists(accessToken, spreadsheetId, summarySheetName)
+
+  const now = new Date().toISOString()
+  const rows: Array<Array<string | number>> = [
+    ['SyncPenny 彙總表', '更新時間', now],
+    [],
+    ['幣別彙總', '幣別', '資產', '負債', '淨資產'],
+    ...aggregates.byCurrency.map((c) => ['', c.currency, c.assets, c.liabilities, c.netWorth]),
+    [],
+    ['帳戶餘額', '帳戶ID', '帳戶名稱', '上層帳戶ID', '類型', '幣別', '餘額', '封存'],
+    ...accounts.map((acc) => [
+      '',
+      acc.id,
+      acc.name,
+      acc.parentId || '',
+      acc.type === 'liability' ? '負債' : '資產',
+      acc.currency || 'TWD',
+      aggregates.accountBalances.get(acc.id) ?? acc.initialBalance,
+      acc.isArchived ? 'TRUE' : 'FALSE',
+    ]),
+    [],
+    ['分類總額', '類型', '分類', '幣別', '總額', '筆數'],
+    ...aggregates.categoryTotals.map((c) => [
+      '',
+      c.txType === 'income' ? '收入' : '支出',
+      c.category,
+      c.currency,
+      c.total,
+      c.count,
+    ]),
+  ]
+
+  const clearRange = `${summarySheetName}!A:H`
+  await parseGoogleResponse(
+    await fetch(
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(clearRange)}:clear`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}` },
+      },
+    ),
+  )
+
+  const range = `${summarySheetName}!A1:H${rows.length}`
+  await parseGoogleResponse(
+    await fetch(
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
+      {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ range, majorDimension: 'ROWS', values: rows }),
+      },
+    ),
+  )
 }

@@ -1,0 +1,112 @@
+import type { Account, CategoryItem, Transaction } from './types'
+
+/**
+ * 總金額彙總表（項目 11）。
+ *
+ * 原本帳戶餘額、分類總額散在各頁面各自 reduce，雖然有 useMemo，
+ * 但每次 transactions 變動仍要多處重算。這裡改成單次掃描算出全部彙總，
+ * App 以 useMemo 快取（deps 不變就不重算，進出頁面不會重算），
+ * 並同步一份到 Google Sheet 的 Summary 分頁，隨時可查、不用打開 App 重算。
+ */
+
+export interface CurrencySummary {
+  currency: string
+  assets: number
+  liabilities: number
+  netWorth: number
+}
+
+export interface CategoryTotal {
+  txType: string
+  category: string
+  currency: string
+  total: number
+  count: number
+}
+
+export interface Aggregates {
+  /** 每個帳戶的目前餘額（期初 + 交易），轉帳以匯率換算轉入金額 */
+  accountBalances: Map<string, number>
+  /** 依幣別分開的資產/負債/淨資產（不同幣別不直接相加） */
+  byCurrency: CurrencySummary[]
+  /** 分類總額（依類型+分類+幣別） */
+  categoryTotals: CategoryTotal[]
+}
+
+export function txCurrency(tx: Transaction, accountsById: Map<string, Account>): string {
+  return tx.currency || accountsById.get(tx.accountId)?.currency || 'TWD'
+}
+
+export function txToAmount(tx: Transaction): number {
+  if (tx.toAmount !== undefined && Number.isFinite(tx.toAmount)) return tx.toAmount
+  const rate = tx.exchangeRate && tx.exchangeRate > 0 ? tx.exchangeRate : 1
+  return Math.round(tx.amount * rate * 100) / 100
+}
+
+export function computeAggregates(
+  accounts: Account[],
+  _categories: CategoryItem[],
+  transactions: Transaction[],
+): Aggregates {
+  const accountsById = new Map(accounts.map((a) => [a.id, a]))
+  const accountBalances = new Map<string, number>()
+  for (const acc of accounts) accountBalances.set(acc.id, acc.initialBalance)
+
+  const categoryMap = new Map<string, CategoryTotal>()
+
+  for (const tx of transactions) {
+    if (tx.type === 'transfer') {
+      accountBalances.set(tx.accountId, (accountBalances.get(tx.accountId) ?? 0) - tx.amount)
+      if (tx.toAccountId) {
+        accountBalances.set(
+          tx.toAccountId,
+          (accountBalances.get(tx.toAccountId) ?? 0) + txToAmount(tx),
+        )
+      }
+    } else {
+      const prev = accountBalances.get(tx.accountId) ?? 0
+      accountBalances.set(tx.accountId, tx.type === 'income' ? prev + tx.amount : prev - tx.amount)
+      const currency = txCurrency(tx, accountsById)
+      const key = `${tx.type}::${tx.category}::${currency}`
+      const entry = categoryMap.get(key)
+      if (entry) {
+        entry.total += tx.amount
+        entry.count += 1
+      } else {
+        categoryMap.set(key, {
+          txType: tx.type,
+          category: tx.category,
+          currency,
+          total: tx.amount,
+          count: 1,
+        })
+      }
+    }
+  }
+
+  const currencyMap = new Map<string, CurrencySummary>()
+  for (const acc of accounts) {
+    if (acc.isArchived) continue
+    const currency = acc.currency || 'TWD'
+    let entry = currencyMap.get(currency)
+    if (!entry) {
+      entry = { currency, assets: 0, liabilities: 0, netWorth: 0 }
+      currencyMap.set(currency, entry)
+    }
+    const bal = accountBalances.get(acc.id) ?? acc.initialBalance
+    if (acc.type === 'liability') entry.liabilities += bal
+    else entry.assets += bal
+  }
+  for (const entry of currencyMap.values()) {
+    entry.netWorth = entry.assets + entry.liabilities
+  }
+  const byCurrency = Array.from(currencyMap.values()).sort((a, b) =>
+    a.currency === 'TWD' ? -1 : b.currency === 'TWD' ? 1 : a.currency.localeCompare(b.currency),
+  )
+
+  const categoryTotals = Array.from(categoryMap.values()).sort(
+    (a, b) => a.txType.localeCompare(b.txType) || b.total - a.total,
+  )
+
+  return { accountBalances, byCurrency, categoryTotals }
+}

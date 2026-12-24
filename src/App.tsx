@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
-import { evaluateArithmetic } from './calc'
+import { Calculator } from './Calculator'
+import { computeAggregates, txCurrency, txToAmount } from './aggregates'
 import {
   createDefaultAccounts,
   createDefaultCategories,
@@ -25,6 +26,7 @@ import {
   findOrCreateSyncPennySpreadsheet,
   renameCategoryInTransactionsSheet,
   syncAccountsToSheet,
+  syncSummaryToSheet,
   syncCategoriesToSheet,
   syncRecurringToSheet,
   updateTransactionInSheet,
@@ -49,6 +51,7 @@ import {
 } from './storage'
 import {
   ACCOUNT_TYPE_LABELS,
+  CURRENCY_OPTIONS,
   type Account,
   type AccountType,
   type CategoryItem,
@@ -64,6 +67,64 @@ const TX_TYPE_LABELS: Record<TransactionType, string> = {
   expense: '支出',
   income: '收入',
   transfer: '轉帳',
+}
+
+type NoticeKind = 'info' | 'success' | 'error'
+interface NoticeLogEntry {
+  id: number
+  kind: NoticeKind
+  text: string
+  at: Date
+}
+
+/** 母分類（無 parentId）不可選；只有子分類可以記帳。孤兒子分類（母分類遺失）仍可選。 */
+function isSelectableCategory(cat: CategoryItem, all: CategoryItem[]): boolean {
+  if (cat.isArchived) return false
+  if (cat.parentId) return true
+  // 無母分類者本身就是母分類，不可選（即使目前還沒有子分類）
+  void all
+  return false
+}
+
+function selectableCategories(all: CategoryItem[], txType: TransactionType): CategoryItem[] {
+  return all
+    .filter((c) => c.txType === txType && isSelectableCategory(c, all))
+    .sort((a, b) => a.sortOrder - b.sortOrder)
+}
+
+function firstSelectableCategoryName(all: CategoryItem[], txType: TransactionType): string {
+  return selectableCategories(all, txType)[0]?.name || ''
+}
+
+/** 依母分類分組子分類；母分類遺失/封存的子分類歸到「未分組」 */
+function groupCategoriesByParent(
+  all: CategoryItem[],
+  txType: TransactionType,
+  includeArchived = false,
+): Array<{ parent: CategoryItem | null; children: CategoryItem[] }> {
+  const pool = all.filter(
+    (c) => c.txType === txType && (includeArchived || !c.isArchived),
+  )
+  const parents = pool.filter((c) => !c.parentId).sort((a, b) => a.sortOrder - b.sortOrder)
+  const groups: Array<{ parent: CategoryItem | null; children: CategoryItem[] }> = parents.map(
+    (parent) => ({
+      parent,
+      children: pool
+        .filter((c) => c.parentId === parent.id)
+        .sort((a, b) => a.sortOrder - b.sortOrder),
+    }),
+  )
+  const orphans = pool.filter(
+    (c) => c.parentId && !parents.some((parent) => parent.id === c.parentId),
+  )
+  if (orphans.length > 0) groups.push({ parent: null, children: orphans })
+  return groups
+}
+
+function formatMoney(amount: number, currency?: string): string {
+  const sign = amount < 0 ? '-' : ''
+  const abs = Math.abs(amount).toLocaleString(undefined, { maximumFractionDigits: 2 })
+  return currency && currency !== 'TWD' ? `${sign}${currency} ${abs}` : `${sign}$${abs}`
 }
 
 function getTodayDateString(): string {
@@ -101,15 +162,30 @@ function App() {
   const [config, setConfig] = useState<SyncConfig>(() => loadSyncConfig())
   const [authSession, setAuthSession] = useState<AuthSession | null>(() => loadAuthSession())
   const [busy, setBusy] = useState(false)
-  const [notice, setNotice] = useState<{ kind: 'info' | 'success' | 'error'; text: string } | null>(
+  const [notice, setNotice] = useState<{ id: number; kind: NoticeKind; text: string } | null>(
     null,
   )
+  // 本次開啟服務收到的所有提示紀錄（項目 13，只存在記憶體，重新開啟即清空）
+  const [noticeLog, setNoticeLog] = useState<NoticeLogEntry[]>([])
+  const noticeSeqRef = useRef(0)
+  const showNotice = (n: { kind: NoticeKind; text: string }) => {
+    noticeSeqRef.current += 1
+    const id = noticeSeqRef.current
+    setNotice({ id, ...n })
+    setNoticeLog((prev) => [{ id, kind: n.kind, text: n.text, at: new Date() }, ...prev])
+  }
+  // 提示 5 秒自動消失
+  useEffect(() => {
+    if (!notice) return
+    const timer = window.setTimeout(() => setNotice(null), 5000)
+    return () => window.clearTimeout(timer)
+  }, [notice])
 
   // Transaction form state
   const [txType, setTxType] = useState<TransactionType>('expense')
   const [amountInput, setAmountInput] = useState('')
-  const [category, setCategory] = useState<string>(
-    () => categoriesList.find((c) => c.txType === 'expense' && !c.isArchived)?.name || '餐飲',
+  const [category, setCategory] = useState<string>(() =>
+    firstSelectableCategoryName(categoriesList, 'expense'),
   )
   const [date, setDate] = useState<string>(getTodayDateString())
   const [accountId, setAccountId] = useState<string>(
@@ -120,6 +196,7 @@ function App() {
     return active[1]?.id || active[0]?.id || ''
   })
   const [feeInput, setFeeInput] = useState('')
+  const [exchangeRateInput, setExchangeRateInput] = useState('1')
   const [note, setNote] = useState('')
 
   // Account edit & new account form state
@@ -129,8 +206,10 @@ function App() {
   const [accType, setAccType] = useState<AccountType>('asset')
   const [accInitialBalance, setAccInitialBalance] = useState('0')
   const [accNote, setAccNote] = useState('')
+  const [accCurrency, setAccCurrency] = useState<string>('TWD')
   const [editingAccId, setEditingAccId] = useState<string | null>(null)
   const [editingAccName, setEditingAccName] = useState('')
+  const [editingAccNote, setEditingAccNote] = useState('')
 
   // Category management state
   const [catManageType, setCatManageType] = useState<TransactionType>('expense')
@@ -138,30 +217,19 @@ function App() {
   const [newCatName, setNewCatName] = useState('')
   const [editingCatId, setEditingCatId] = useState<string | null>(null)
   const [editingCatName, setEditingCatName] = useState('')
+  // 分類頁目前選中的母分類 tab（項目 2）
+  const [catTabParentId, setCatTabParentId] = useState<string>('')
 
+  // 可被選擇的分類 = 子分類（母分類不可選，項目 1）
   const activeCategories = useMemo(
-    () =>
-      categoriesList
-        .filter((c) => c.txType === txType && !c.isArchived)
-        .sort((a, b) => a.sortOrder - b.sortOrder),
+    () => selectableCategories(categoriesList, txType),
     [categoriesList, txType],
   )
-  const orderedActiveCategories = useMemo(() => {
-    const roots = activeCategories.filter((c) => !c.parentId)
-    const result: CategoryItem[] = []
-    for (const root of roots) {
-      result.push(root)
-      for (const child of activeCategories) {
-        if (child.parentId === root.id) result.push(child)
-      }
-    }
-    for (const cat of activeCategories) {
-      if (cat.parentId && !roots.some((r) => r.id === cat.parentId)) {
-        result.push(cat)
-      }
-    }
-    return result
-  }, [activeCategories])
+  const categoryGroups = useMemo(
+    () => groupCategoriesByParent(categoriesList, txType),
+    [categoriesList, txType],
+  )
+  const orderedActiveCategories = activeCategories
   const managedCategories = useMemo(
     () =>
       categoriesList
@@ -307,7 +375,7 @@ function App() {
   const [todayLabelDate] = useState<string>(() => getTodayDateString())
   const [yesterdayLabelDate] = useState<string>(() => getYesterdayDateString())
   const [listMonth, setListMonth] = useState<string>(() => getTodayDateString().slice(0, 7))
-  const [listFilterDate, setListFilterDate] = useState<string>('')
+  const [listFilterDate, setListFilterDate] = useState<string>(() => getTodayDateString())
   const [listFilterAccountId, setListFilterAccountId] = useState<string>('')
   const [listFilterCategory, setListFilterCategory] = useState<string>('')
   const [pickerMode, setPickerMode] = useState<'category' | 'account' | 'toAccount' | null>(null)
@@ -329,9 +397,10 @@ function App() {
   const [showAddRecurringForm, setShowAddRecurringForm] = useState(false)
   const [editingRecurringId, setEditingRecurringId] = useState<string | null>(null)
   const [recTxType, setRecTxType] = useState<TransactionType>('expense')
-  const [recCategory, setRecCategory] = useState<string>(
-    () => categoriesList.find((c) => c.txType === 'expense' && !c.isArchived)?.name || '餐飲',
+  const [recCategory, setRecCategory] = useState<string>(() =>
+    firstSelectableCategoryName(categoriesList, 'expense'),
   )
+  const [recExchangeRate, setRecExchangeRate] = useState('1')
   const [recAmount, setRecAmount] = useState('')
   const [recAccountId, setRecAccountId] = useState<string>(
     () => accounts.find((a) => !a.isArchived)?.id || accounts[0]?.id || '',
@@ -345,7 +414,6 @@ function App() {
   const recurringCheckInFlightRef = useRef(false)
   const startupRecurringDoneRef = useRef(false)
   const [calcTarget, setCalcTarget] = useState<'add' | 'edit' | null>(null)
-  const [calcExpr, setCalcExpr] = useState('')
   const [confirmAction, setConfirmAction] = useState<'signOut' | 'clearCache' | null>(null)
   const [editingTx, setEditingTx] = useState<Transaction | null>(null)
   const [editTxDate, setEditTxDate] = useState('')
@@ -354,6 +422,7 @@ function App() {
   const [editTxAccountId, setEditTxAccountId] = useState('')
   const [editTxToAccountId, setEditTxToAccountId] = useState('')
   const [editTxNote, setEditTxNote] = useState('')
+  const [editTxExchangeRate, setEditTxExchangeRate] = useState('1')
   const todayDayBtnRef = useRef<HTMLButtonElement | null>(null)
   const [scrollToTodayTick, setScrollToTodayTick] = useState(0)
 
@@ -419,12 +488,13 @@ function App() {
   }, [categoriesList])
 
   const listFilterCategoryOptions = useMemo(() => {
+    // 篩選只列子分類；舊紀錄若用了母分類名稱也保留該名稱可篩
     const names = new Set<string>()
     for (const c of categoriesList) {
-      if (c.txType !== 'transfer') names.add(c.name)
+      if (c.txType !== 'transfer' && c.parentId) names.add(c.name)
     }
     for (const tx of transactions) {
-      if (tx.category) names.add(tx.category)
+      if (tx.category && tx.type !== 'transfer') names.add(tx.category)
     }
     return Array.from(names)
   }, [categoriesList, transactions])
@@ -468,10 +538,13 @@ function App() {
             : dateKey === yesterdayLabelDate
               ? `昨天 · ${dateKey}`
               : dateKey
-        const dailyExpense = items
-          .filter((i) => i.type === 'expense')
-          .reduce((sum, i) => sum + i.amount, 0)
-        return { dateKey, label, items, dailyExpense }
+        const dailyExpenseByCurrency = new Map<string, number>()
+        for (const i of items) {
+          if (i.type !== 'expense') continue
+          const cur = txCurrency(i, new Map(accounts.map((a) => [a.id, a])))
+          dailyExpenseByCurrency.set(cur, (dailyExpenseByCurrency.get(cur) ?? 0) + i.amount)
+        }
+        return { dateKey, label, items, dailyExpenseByCurrency }
       })
   }, [
     transactions,
@@ -534,7 +607,10 @@ function App() {
         const fromInScope = scopeIds.has(tx.accountId)
         const toInScope = Boolean(tx.toAccountId && scopeIds.has(tx.toAccountId))
         if (fromInScope && !toInScope) periodNet -= tx.amount
-        else if (!fromInScope && toInScope) periodNet += tx.amount
+        else if (!fromInScope && toInScope) periodNet += txToAmount(tx)
+        else if (fromInScope && toInScope && tx.accountId !== tx.toAccountId) {
+          periodNet += txToAmount(tx) - tx.amount
+        }
       }
     }
 
@@ -566,40 +642,23 @@ function App() {
       )
       .sort((a, b) => b.date.localeCompare(a.date))
 
+    const accountsById = new Map(accounts.map((a) => [a.id, a]))
+    const totalsByCurrency = new Map<string, number>()
+    for (const tx of items) {
+      const cur = txCurrency(tx, accountsById)
+      totalsByCurrency.set(cur, (totalsByCurrency.get(cur) ?? 0) + tx.amount)
+    }
     const totalAmount = items.reduce((sum, tx) => sum + tx.amount, 0)
-    return { category: target, items, totalAmount }
-  }, [detailCategoryId, catDetailPeriodMode, catDetailPeriodValue, categoriesList, transactions])
+    return { category: target, items, totalAmount, totalsByCurrency }
+  }, [detailCategoryId, catDetailPeriodMode, catDetailPeriodValue, categoriesList, transactions, accounts])
 
-  const accountBalances = useMemo(() => {
-    const balances = new Map<string, number>()
-    for (const acc of accounts) {
-      balances.set(acc.id, acc.initialBalance)
-    }
-    for (const tx of transactions) {
-      if (tx.type === 'transfer') {
-        balances.set(tx.accountId, (balances.get(tx.accountId) ?? 0) - tx.amount)
-        if (tx.toAccountId) {
-          balances.set(tx.toAccountId, (balances.get(tx.toAccountId) ?? 0) + tx.amount)
-        }
-      } else {
-        const prev = balances.get(tx.accountId) ?? 0
-        balances.set(tx.accountId, tx.type === 'income' ? prev + tx.amount : prev - tx.amount)
-      }
-    }
-    return balances
-  }, [accounts, transactions])
-
-  const accountSummary = useMemo(() => {
-    let assets = 0
-    let liabilities = 0
-    for (const acc of accounts) {
-      if (acc.isArchived) continue
-      const bal = accountBalances.get(acc.id) ?? acc.initialBalance
-      if (acc.type === 'liability') liabilities += bal
-      else assets += bal
-    }
-    return { assets, liabilities, netWorth: assets + liabilities }
-  }, [accounts, accountBalances])
+  // 總金額彙總表：單次掃描算完並快取，進出頁面不重算（項目 11）
+  const aggregates = useMemo(
+    () => computeAggregates(accounts, categoriesList, transactions),
+    [accounts, categoriesList, transactions],
+  )
+  const accountBalances = aggregates.accountBalances
+  const accountsById = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts])
 
   const updateConfig = (patch: Partial<SyncConfig>) => {
     setConfig((prev) => {
@@ -628,6 +687,32 @@ function App() {
     setRecurringRules(next)
     saveRecurringRules(next)
   }
+
+  // 彙總表同步到 Google Sheet 的 Summary 分頁（項目 11）：資料變動後 debounce 2 秒寫入
+  const summarySyncTimerRef = useRef<number | null>(null)
+  const summaryFirstRunRef = useRef(true)
+  useEffect(() => {
+    if (summaryFirstRunRef.current) {
+      summaryFirstRunRef.current = false
+      return
+    }
+    if (!authSession || !config.spreadsheetId.trim()) return
+    if (summarySyncTimerRef.current) window.clearTimeout(summarySyncTimerRef.current)
+    summarySyncTimerRef.current = window.setTimeout(() => {
+      void syncSummaryToSheet(
+        authSession.accessToken,
+        config.spreadsheetId.trim(),
+        config.summarySheetName?.trim() || 'Summary',
+        accounts,
+        aggregates,
+      ).catch(() => {
+        // 彙總表同步失敗不影響記帳，下次資料變動會再試
+      })
+    }, 2000)
+    return () => {
+      if (summarySyncTimerRef.current) window.clearTimeout(summarySyncTimerRef.current)
+    }
+  }, [aggregates, accounts, authSession, config.spreadsheetId, config.summarySheetName])
 
   const processDueRecurringRules = async (
     rulesList: RecurringRule[],
@@ -675,6 +760,10 @@ function App() {
 
         const txKind: TxIdKind =
           rule.txType === 'income' ? 'INC' : rule.txType === 'transfer' ? 'TRF' : 'EXP'
+        const ruleRate =
+          rule.txType === 'transfer' && rule.exchangeRate && rule.exchangeRate > 0
+            ? rule.exchangeRate
+            : 1
         newTxs.push({
           id: generateTransactionId(scheduledDate, txKind),
           date: scheduledDate,
@@ -687,6 +776,16 @@ function App() {
           createdAt: nowIso,
           relatedId: rule.id,
           synced: false,
+          currency: accounts.find((a) => a.id === rule.accountId)?.currency || 'TWD',
+          toCurrency:
+            rule.txType === 'transfer'
+              ? accounts.find((a) => a.id === rule.toAccountId)?.currency || ''
+              : '',
+          exchangeRate: rule.txType === 'transfer' ? ruleRate : undefined,
+          toAmount:
+            rule.txType === 'transfer'
+              ? Math.round(rule.amount * ruleRate * 100) / 100
+              : undefined,
         })
         updatedRuleIds.add(rule.id)
       }
@@ -739,8 +838,7 @@ function App() {
 
   const handleTypeChange = (nextType: TransactionType) => {
     setTxType(nextType)
-    const firstActive = categoriesList.find((c) => c.txType === nextType && !c.isArchived)
-    setCategory(firstActive?.name || '')
+    setCategory(firstSelectableCategoryName(categoriesList, nextType))
   }
 
   const handleGoogleSignIn = async () => {
@@ -759,6 +857,7 @@ function App() {
         config.accountsSheetName || 'Accounts',
         config.categoriesSheetName || 'Categories',
         config.recurringSheetName || 'Recurring',
+        config.summarySheetName || 'Summary',
       )
 
       updateConfig({
@@ -768,6 +867,7 @@ function App() {
         accountsSheetName: sheet.accountsSheetName,
         categoriesSheetName: sheet.categoriesSheetName,
         recurringSheetName: sheet.recurringSheetName,
+        summarySheetName: sheet.summarySheetName,
       })
 
       if (sheet.created) {
@@ -779,8 +879,8 @@ function App() {
         updateRecurringRules([])
         setAccountId(freshAccounts[0]?.id || '')
         setToAccountId(freshAccounts[0]?.id || '')
-        setCategory(freshCategories.find((c) => c.txType === 'expense')?.name || '')
-        setNotice({
+        setCategory(firstSelectableCategoryName(freshCategories, 'expense'))
+        showNotice({
           kind: 'success',
           text: `已登入 Google 並自動建立專屬試算表「${sheet.spreadsheetTitle}」，設定完成！`,
         })
@@ -852,7 +952,7 @@ function App() {
           sheet.sheetName,
           sheet.recurringSheetName,
         )
-        setNotice({
+        showNotice({
           kind: 'success',
           text:
             `已登入 Google 並自動連結試算表「${sheet.spreadsheetTitle}」，設定完成！` +
@@ -862,7 +962,7 @@ function App() {
         })
       }
     } catch (err) {
-      setNotice({
+      showNotice({
         kind: 'error',
         text: err instanceof Error ? err.message : 'Google 授權或設定失敗',
       })
@@ -878,7 +978,7 @@ function App() {
     clearAuthSession()
     setGoogleAuthHistory(false)
     setAuthSession(null)
-    setNotice({ kind: 'info', text: '已清除本次登入工作階段' })
+    showNotice({ kind: 'info', text: '已清除本次登入工作階段' })
   }
 
   const handleClearLocalCache = () => {
@@ -896,8 +996,8 @@ function App() {
     setConfig(loadSyncConfig())
     setAccountId(freshAccounts[0]?.id || '')
     setToAccountId(freshAccounts[0]?.id || '')
-    setCategory(freshCategories.find((c) => c.txType === 'expense')?.name || '')
-    setNotice({
+    setCategory(firstSelectableCategoryName(freshCategories, 'expense'))
+    showNotice({
       kind: 'info',
       text: '已清除本機快取並重設為初始狀態，請重新點擊 Google 登入以建立或連結帳本。',
     })
@@ -909,13 +1009,13 @@ function App() {
     if (pending.length === 0) return
 
     if (!config.spreadsheetId.trim()) {
-      setNotice({ kind: 'error', text: '尚未設定目標 Google Sheet，請先到「設定」完成連線' })
+      showNotice({ kind: 'error', text: '尚未設定目標 Google Sheet，請先到「設定」完成連線' })
       return
     }
 
     const activeSession = await ensureGoogleAuthSession()
     if (!activeSession) {
-      setNotice({ kind: 'error', text: 'Google 授權已過期或尚未登入，請到「設定」重新授權後再同步' })
+      showNotice({ kind: 'error', text: 'Google 授權已過期或尚未登入，請到「設定」重新授權後再同步' })
       return
     }
 
@@ -932,12 +1032,12 @@ function App() {
         pendingIds.has(item.id) ? { ...item, synced: true } : item,
       )
       updateTransactions(updated)
-      setNotice({
+      showNotice({
         kind: 'success',
         text: `已成功同步 ${pending.length} 筆紀錄至 Google Sheet！`,
       })
     } catch (err) {
-      setNotice({
+      showNotice({
         kind: 'error',
         text: err instanceof Error ? err.message : '同步失敗，資料仍安全保存在本地',
       })
@@ -949,14 +1049,14 @@ function App() {
   const pullFromSheet = async (silent = false) => {
     if (!config.spreadsheetId.trim()) {
       if (!silent) {
-        setNotice({ kind: 'error', text: '請先登入 Google 並設定試算表' })
+        showNotice({ kind: 'error', text: '請先登入 Google 並設定試算表' })
       }
       return
     }
     const activeSession = await ensureGoogleAuthSession()
     if (!activeSession) {
       if (!silent) {
-        setNotice({ kind: 'error', text: 'Google 授權已過期或尚未登入，請到「設定」重新授權' })
+        showNotice({ kind: 'error', text: 'Google 授權已過期或尚未登入，請到「設定」重新授權' })
       }
       return
     }
@@ -1012,7 +1112,7 @@ function App() {
       )
 
       if (!silent) {
-        setNotice({
+        showNotice({
           kind: 'success',
           text:
             `已從 Google Sheet 讀取 ${remoteTx.length} 筆紀錄` +
@@ -1021,13 +1121,13 @@ function App() {
               : ''),
         })
       } else if (recResult.postedCount > 0) {
-        setNotice({
+        showNotice({
           kind: 'success',
           text: `已自動補登 ${recResult.postedCount} 筆固定收支並同步至 Google Sheet`,
         })
       }
     } catch (err) {
-      setNotice({
+      showNotice({
         kind: 'error',
         text: err instanceof Error ? err.message : '讀取試算表失敗',
       })
@@ -1050,7 +1150,7 @@ function App() {
     const timer = window.setTimeout(() => {
       void processDueRecurringRules(recurringRules, transactions, null, '', '', '').then((res) => {
         if (res.postedCount > 0) {
-          setNotice({
+          showNotice({
             kind: 'success',
             text: `已自動補登 ${res.postedCount} 筆固定收支（尚待連線同步）`,
           })
@@ -1064,7 +1164,7 @@ function App() {
     e.preventDefault()
     const parsedAmount = Number(recAmount)
     if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
-      setNotice({ kind: 'error', text: '請輸入大於 0 的固定金額' })
+      showNotice({ kind: 'error', text: '請輸入大於 0 的固定金額' })
       return
     }
     const trimmedDay = recDayOfMonth.trim()
@@ -1072,33 +1172,46 @@ function App() {
     if (trimmedDay !== '') {
       const dayNum = Math.floor(Number(trimmedDay))
       if (!Number.isFinite(dayNum) || dayNum < 1 || dayNum > 31) {
-        setNotice({ kind: 'error', text: '每月入帳日需為 1 到 31 之間的整數，或留空僅手動觸發' })
+        showNotice({ kind: 'error', text: '每月入帳日需為 1 到 31 之間的整數，或留空僅手動觸發' })
         return
       }
       parsedDay = dayNum
     }
     const sourceAccId = recAccountId || activeAccounts[0]?.id || accounts[0]?.id || ''
     if (!sourceAccId) {
-      setNotice({ kind: 'error', text: '請選擇帳戶' })
+      showNotice({ kind: 'error', text: '請選擇帳戶' })
       return
     }
     if (recTxType === 'transfer') {
       if (!recToAccountId) {
-        setNotice({ kind: 'error', text: '請選擇轉入帳戶' })
+        showNotice({ kind: 'error', text: '請選擇轉入帳戶' })
         return
       }
       if (sourceAccId === recToAccountId) {
-        setNotice({ kind: 'error', text: '轉出帳戶與轉入帳戶不能相同' })
+        showNotice({ kind: 'error', text: '轉出帳戶與轉入帳戶不能相同' })
         return
       }
     }
-    const chosenCat =
+    let parsedRecRate = 1
+    if (recTxType === 'transfer') {
+      parsedRecRate = Number(recExchangeRate)
+      if (!Number.isFinite(parsedRecRate) || parsedRecRate <= 0) {
+        showNotice({ kind: 'error', text: '匯率必須為大於 0 的數字' })
+        return
+      }
+    }
+    const chosenCatItem =
       recTxType === 'transfer'
-        ? '轉帳'
-        : categoriesList.find((c) => c.txType === recTxType && !c.isArchived && c.name === recCategory)
-            ?.name ||
-          categoriesList.find((c) => c.txType === recTxType && !c.isArchived)?.name ||
-          '其他'
+        ? null
+        : selectableCategories(categoriesList, recTxType).find((c) => c.name === recCategory)
+    if (recTxType !== 'transfer' && !chosenCatItem) {
+      showNotice({
+        kind: 'error',
+        text: '請選擇子分類（母分類不能被選擇，請先在母分類底下建立子分類）',
+      })
+      return
+    }
+    const chosenCat = recTxType === 'transfer' ? '轉帳' : chosenCatItem!.name
 
     const isEditing = Boolean(editingRecurringId)
     const nextRules: RecurringRule[] = isEditing
@@ -1113,6 +1226,7 @@ function App() {
                 toAccountId: recTxType === 'transfer' ? recToAccountId : '',
                 dayOfMonth: parsedDay,
                 note: recNote.trim(),
+                exchangeRate: recTxType === 'transfer' ? parsedRecRate : undefined,
               }
             : r,
         )
@@ -1129,6 +1243,7 @@ function App() {
             note: recNote.trim(),
             lastPostedMonth: '',
             isActive: true,
+            exchangeRate: recTxType === 'transfer' ? parsedRecRate : undefined,
           },
         ]
 
@@ -1149,7 +1264,7 @@ function App() {
           nextRules,
         )
       } catch (err) {
-        setNotice({
+        showNotice({
           kind: 'error',
           text: err instanceof Error ? err.message : '固定收支規則同步失敗，已暫存於本機',
         })
@@ -1165,7 +1280,7 @@ function App() {
       config.sheetName.trim() || 'Transactions',
       config.recurringSheetName?.trim() || 'Recurring',
     )
-    setNotice({
+    showNotice({
       kind: 'success',
       text: isEditing
         ? recResult.postedCount > 0
@@ -1179,11 +1294,11 @@ function App() {
 
   const handleTriggerRecurringRule = async (rule: RecurringRule) => {
     if (rule.amount <= 0 || !rule.accountId) {
-      setNotice({ kind: 'error', text: '此規則金額或帳戶無效，請先編輯修正' })
+      showNotice({ kind: 'error', text: '此規則金額或帳戶無效，請先編輯修正' })
       return
     }
     if (rule.txType === 'transfer' && (!rule.toAccountId || rule.toAccountId === rule.accountId)) {
-      setNotice({ kind: 'error', text: '此轉帳規則的轉入帳戶無效，請先編輯修正' })
+      showNotice({ kind: 'error', text: '此轉帳規則的轉入帳戶無效，請先編輯修正' })
       return
     }
 
@@ -1192,6 +1307,10 @@ function App() {
     const nowIso = new Date().toISOString()
     const txKind: TxIdKind =
       rule.txType === 'income' ? 'INC' : rule.txType === 'transfer' ? 'TRF' : 'EXP'
+    const ruleRate =
+      rule.txType === 'transfer' && rule.exchangeRate && rule.exchangeRate > 0
+        ? rule.exchangeRate
+        : 1
     const newTx: Transaction = {
       id: generateTransactionId(todayStr, txKind),
       date: todayStr,
@@ -1204,6 +1323,14 @@ function App() {
       createdAt: nowIso,
       relatedId: rule.id,
       synced: false,
+      currency: accounts.find((a) => a.id === rule.accountId)?.currency || 'TWD',
+      toCurrency:
+        rule.txType === 'transfer'
+          ? accounts.find((a) => a.id === rule.toAccountId)?.currency || ''
+          : '',
+      exchangeRate: rule.txType === 'transfer' ? ruleRate : undefined,
+      toAmount:
+        rule.txType === 'transfer' ? Math.round(rule.amount * ruleRate * 100) / 100 : undefined,
     }
 
     let nextTxs = [newTx, ...transactions]
@@ -1240,7 +1367,7 @@ function App() {
     }
 
     const title = rule.txType === 'transfer' ? '轉帳' : rule.category
-    setNotice({
+    showNotice({
       kind: 'success',
       text:
         `已依今日 (${todayStr}) 登錄「${title}」$${rule.amount.toLocaleString()}` +
@@ -1264,7 +1391,7 @@ function App() {
             nextRules,
           )
         } catch (err) {
-          setNotice({
+          showNotice({
             kind: 'error',
             text: err instanceof Error ? err.message : '同步固定收支狀態失敗',
           })
@@ -1287,18 +1414,29 @@ function App() {
             nextRules,
           )
         } catch (err) {
-          setNotice({
+          showNotice({
             kind: 'error',
             text: err instanceof Error ? err.message : '刪除同步失敗',
           })
         }
       }
     }
-    setNotice({ kind: 'info', text: '已刪除固定收支規則' })
+    showNotice({ kind: 'info', text: '已刪除固定收支規則' })
+  }
+
+  const jumpListToToday = () => {
+    const today = getTodayDateString()
+    setListMonth(today.slice(0, 7))
+    setListFilterDate(today)
+    setScrollToTodayTick((n) => n + 1)
   }
 
   const handleSelectTab = (nextTab: Tab) => {
     setTab(nextTab)
+    if (nextTab === 'list') {
+      // 每次重新進入明細頁面，自動跳到今天（項目 10）
+      jumpListToToday()
+    }
     if (isSheetConfigured) {
       if (nextTab === 'list') {
         void pullFromSheet(true)
@@ -1312,36 +1450,50 @@ function App() {
     e.preventDefault()
     const parsedAmount = Number(amountInput)
     if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
-      setNotice({ kind: 'error', text: '請輸入大於 0 的金額' })
+      showNotice({ kind: 'error', text: '請輸入大於 0 的金額' })
       return
     }
 
     const sourceAccountId = accountId || activeAccounts[0]?.id || accounts[0]?.id || ''
+    const sourceAccount = accounts.find((a) => a.id === sourceAccountId)
+    const sourceCurrency = sourceAccount?.currency || 'TWD'
     let parsedFee = 0
+    let parsedRate = 1
     if (txType === 'transfer') {
       if (!toAccountId) {
-        setNotice({ kind: 'error', text: '請選擇轉入帳戶' })
+        showNotice({ kind: 'error', text: '請選擇轉入帳戶' })
         return
       }
       if (sourceAccountId === toAccountId) {
-        setNotice({ kind: 'error', text: '轉出帳戶與轉入帳戶不能相同' })
+        showNotice({ kind: 'error', text: '轉出帳戶與轉入帳戶不能相同' })
         return
       }
       if (feeInput.trim()) {
         parsedFee = Number(feeInput)
         if (!Number.isFinite(parsedFee) || parsedFee < 0) {
-          setNotice({ kind: 'error', text: '手續費必須為大於或等於 0 的數字' })
+          showNotice({ kind: 'error', text: '手續費必須為大於或等於 0 的數字' })
           return
         }
+      }
+      parsedRate = Number(exchangeRateInput)
+      if (!Number.isFinite(parsedRate) || parsedRate <= 0) {
+        showNotice({ kind: 'error', text: '匯率必須為大於 0 的數字（預設 1）' })
+        return
       }
     }
 
     const selectedCategory =
       txType === 'transfer'
         ? '轉帳'
-        : activeCategories.find((c) => c.name === category)?.name || activeCategories[0]?.name
+        : activeCategories.find((c) => c.name === category)?.name
     if (!selectedCategory) {
-      setNotice({ kind: 'error', text: '目前沒有可用的分類，請先到「分類」頁新增或啟用分類' })
+      showNotice({
+        kind: 'error',
+        text:
+          activeCategories.length === 0
+            ? '目前沒有可用的子分類，請先到「分類」頁在母分類底下建立子分類'
+            : '請選擇子分類（母分類不能被選擇）',
+      })
       return
     }
 
@@ -1349,6 +1501,7 @@ function App() {
     const txKind: TxIdKind =
       txType === 'income' ? 'INC' : txType === 'transfer' ? 'TRF' : 'EXP'
     const mainTxId = generateTransactionId(date, txKind)
+    const toAccount = txType === 'transfer' ? accounts.find((a) => a.id === toAccountId) : undefined
     const newTx: Transaction = {
       id: mainTxId,
       date,
@@ -1361,6 +1514,11 @@ function App() {
       createdAt: nowIso,
       relatedId: '',
       synced: false,
+      currency: sourceCurrency,
+      toCurrency: txType === 'transfer' ? toAccount?.currency || '' : '',
+      exchangeRate: txType === 'transfer' ? parsedRate : undefined,
+      toAmount:
+        txType === 'transfer' ? Math.round(parsedAmount * parsedRate * 100) / 100 : undefined,
     }
 
     const createdItems: Transaction[] = [newTx]
@@ -1381,6 +1539,7 @@ function App() {
         createdAt: nowIso,
         relatedId: mainTxId,
         synced: false,
+        currency: sourceCurrency,
       })
     }
 
@@ -1388,27 +1547,46 @@ function App() {
     updateTransactions(nextList)
     setAmountInput('')
     setFeeInput('')
+    setExchangeRateInput('1')
     setNote('')
     setShowAddTxModal(false)
 
     if (isSheetConfigured) {
       await syncPendingToGoogle(nextList)
     } else {
-      setNotice({
+      showNotice({
         kind: 'info',
         text: '已先儲存於本地！完成 Google Sheet 連線後可一鍵同步。',
       })
     }
   }
 
+  // 複製某筆交易到新增記帳表單，方便快速記帳（項目 12）；日期預設今天
+  const handleCopyTransaction = (tx: Transaction) => {
+    setEditingTx(null)
+    setTxType(tx.type)
+    setAmountInput(String(tx.amount))
+    if (tx.type !== 'transfer') setCategory(tx.category)
+    setAccountId(tx.accountId)
+    if (tx.type === 'transfer') {
+      setToAccountId(tx.toAccountId || '')
+      setExchangeRateInput(String(tx.exchangeRate && tx.exchangeRate > 0 ? tx.exchangeRate : 1))
+    }
+    setFeeInput('')
+    setNote(tx.note || '')
+    setDate(getTodayDateString())
+    setShowAddTxModal(true)
+    showNotice({ kind: 'info', text: '已複製該筆紀錄到記帳表單，確認後按確定即可' })
+  }
+
   const pushAccountsIfConnected = async (nextAccounts: Account[], successText: string) => {
     if (!config.spreadsheetId.trim()) {
-      setNotice({ kind: 'info', text: `${successText}（尚未連線 Google，已先存於本機）` })
+      showNotice({ kind: 'info', text: `${successText}（尚未連線 Google，已先存於本機）` })
       return
     }
     const activeSession = await ensureGoogleAuthSession()
     if (!activeSession) {
-      setNotice({ kind: 'info', text: `${successText}（Google 授權已過期，已先存於本機）` })
+      showNotice({ kind: 'info', text: `${successText}（Google 授權已過期，已先存於本機）` })
       return
     }
     setBusy(true)
@@ -1419,9 +1597,9 @@ function App() {
         config.accountsSheetName.trim() || 'Accounts',
         nextAccounts,
       )
-      setNotice({ kind: 'success', text: `${successText}，已同步至 Google Sheet` })
+      showNotice({ kind: 'success', text: `${successText}，已同步至 Google Sheet` })
     } catch (err) {
-      setNotice({
+      showNotice({
         kind: 'error',
         text: err instanceof Error ? err.message : '帳戶同步失敗，已先存於本機',
       })
@@ -1434,18 +1612,36 @@ function App() {
     e.preventDefault()
     const trimmedName = accName.trim()
     if (!trimmedName) {
-      setNotice({ kind: 'error', text: '請輸入帳戶名稱' })
+      showNotice({ kind: 'error', text: '請輸入帳戶名稱' })
       return
     }
     const parsedInitial = Number(accInitialBalance)
     const parentAcc = accParentId ? parentAccounts.find((p) => p.id === accParentId) : undefined
+    // 母帳戶禁止重複；子帳戶在同一母帳戶底下也禁止重複（項目 4）
+    const duplicated = parentAcc
+      ? accounts.some(
+          (a) => a.parentId === parentAcc.id && a.name.trim().toLowerCase() === trimmedName.toLowerCase(),
+        )
+      : accounts.some(
+          (a) => !a.parentId && a.name.trim().toLowerCase() === trimmedName.toLowerCase(),
+        )
+    if (duplicated) {
+      showNotice({
+        kind: 'error',
+        text: parentAcc
+          ? `「${parentAcc.name}」底下已有相同名稱的子帳戶`
+          : '已有相同名稱的母帳戶，母帳戶不能重複建立',
+      })
+      return
+    }
     const newAcc: Account = {
       id: generateAccountId(),
       name: trimmedName,
       parentId: parentAcc ? parentAcc.id : '',
       type: parentAcc ? parentAcc.type : accType,
       initialBalance: Number.isFinite(parsedInitial) ? parsedInitial : 0,
-      currency: 'TWD',
+      // 子帳戶幣別跟隨母帳戶；母帳戶用表單選的幣別（項目 5）
+      currency: parentAcc ? parentAcc.currency || 'TWD' : accCurrency || 'TWD',
       isArchived: false,
       note: accNote.trim(),
     }
@@ -1457,6 +1653,7 @@ function App() {
     setAccType('asset')
     setAccInitialBalance('0')
     setAccNote('')
+    setAccCurrency('TWD')
     setShowAddAccountModal(false)
     await pushAccountsIfConnected(nextAccounts, `已新增帳戶「${trimmedName}」`)
   }
@@ -1469,6 +1666,7 @@ function App() {
     setEditTxAccountId(tx.accountId)
     setEditTxToAccountId(tx.toAccountId || '')
     setEditTxNote(tx.note || '')
+    setEditTxExchangeRate(String(tx.exchangeRate && tx.exchangeRate > 0 ? tx.exchangeRate : 1))
   }
 
   const handleSaveEditedTransaction = async (e: React.FormEvent) => {
@@ -1476,20 +1674,41 @@ function App() {
     if (!editingTx) return
     const parsedAmount = Number(editTxAmount)
     if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
-      setNotice({ kind: 'error', text: '請輸入大於 0 的金額' })
+      showNotice({ kind: 'error', text: '請輸入大於 0 的金額' })
       return
     }
+    let parsedEditRate = 1
     if (editingTx.type === 'transfer') {
       if (!editTxToAccountId) {
-        setNotice({ kind: 'error', text: '請選擇轉入帳戶' })
+        showNotice({ kind: 'error', text: '請選擇轉入帳戶' })
         return
       }
       if (editTxAccountId === editTxToAccountId) {
-        setNotice({ kind: 'error', text: '轉出帳戶與轉入帳戶不能相同' })
+        showNotice({ kind: 'error', text: '轉出帳戶與轉入帳戶不能相同' })
+        return
+      }
+      parsedEditRate = Number(editTxExchangeRate)
+      if (!Number.isFinite(parsedEditRate) || parsedEditRate <= 0) {
+        showNotice({ kind: 'error', text: '匯率必須為大於 0 的數字（預設 1）' })
+        return
+      }
+    }
+    if (editingTx.type !== 'transfer') {
+      const chosen = categoriesList.find(
+        (c) => c.txType === editingTx.type && c.name === editTxCategory.trim(),
+      )
+      // 母分類不可選；但舊紀錄原本就是母分類時允許保留不變
+      if (chosen && !chosen.parentId && editTxCategory.trim() !== editingTx.category) {
+        showNotice({ kind: 'error', text: '母分類不能被選擇，請選擇子分類' })
         return
       }
     }
 
+    const editSourceAcc = accounts.find((a) => a.id === editTxAccountId)
+    const editToAcc =
+      editingTx.type === 'transfer'
+        ? accounts.find((a) => a.id === editTxToAccountId)
+        : undefined
     const updatedTx: Transaction = {
       ...editingTx,
       date: editTxDate,
@@ -1498,13 +1717,20 @@ function App() {
       accountId: editTxAccountId,
       toAccountId: editingTx.type === 'transfer' ? editTxToAccountId : '',
       note: editTxNote.trim(),
+      currency: editSourceAcc?.currency || editingTx.currency || 'TWD',
+      toCurrency: editingTx.type === 'transfer' ? editToAcc?.currency || '' : '',
+      exchangeRate: editingTx.type === 'transfer' ? parsedEditRate : undefined,
+      toAmount:
+        editingTx.type === 'transfer'
+          ? Math.round(parsedAmount * parsedEditRate * 100) / 100
+          : undefined,
     }
 
     if (!updatedTx.synced || !config.spreadsheetId.trim()) {
       const nextList = transactions.map((t) => (t.id === updatedTx.id ? updatedTx : t))
       updateTransactions(nextList)
       setEditingTx(null)
-      setNotice({ kind: 'success', text: '已更新本機交易紀錄' })
+      showNotice({ kind: 'success', text: '已更新本機交易紀錄' })
       return
     }
 
@@ -1514,7 +1740,7 @@ function App() {
       const nextList = transactions.map((t) => (t.id === localUnsynced.id ? localUnsynced : t))
       updateTransactions(nextList)
       setEditingTx(null)
-      setNotice({ kind: 'info', text: 'Google 授權已過期，已先更新本機紀錄' })
+      showNotice({ kind: 'info', text: 'Google 授權已過期，已先更新本機紀錄' })
       return
     }
 
@@ -1530,14 +1756,14 @@ function App() {
       const nextList = transactions.map((t) => (t.id === finalTx.id ? finalTx : t))
       updateTransactions(nextList)
       setEditingTx(null)
-      setNotice({
+      showNotice({
         kind: updatedRemote ? 'success' : 'info',
         text: updatedRemote
           ? '已更新交易紀錄並同步至 Google Sheet'
           : '試算表中找不到原紀錄，已更新於本機',
       })
     } catch (err) {
-      setNotice({
+      showNotice({
         kind: 'error',
         text: err instanceof Error ? err.message : '更新試算表失敗',
       })
@@ -1559,11 +1785,12 @@ function App() {
 
   const handleSaveRenameAccount = async (target: Account) => {
     const trimmed = editingAccName.trim()
+    const trimmedNote = editingAccNote.trim()
     if (!trimmed) {
-      setNotice({ kind: 'error', text: '帳戶名稱不能為空' })
+      showNotice({ kind: 'error', text: '帳戶名稱不能為空' })
       return
     }
-    if (trimmed === target.name) {
+    if (trimmed === target.name && trimmedNote === (target.note || '')) {
       setEditingAccId(null)
       return
     }
@@ -1571,29 +1798,37 @@ function App() {
       (a) =>
         a.id !== target.id &&
         (a.parentId || '') === (target.parentId || '') &&
-        a.name === trimmed,
+        a.name.trim().toLowerCase() === trimmed.toLowerCase(),
     )
     if (duplicated) {
-      setNotice({ kind: 'error', text: '已有相同名稱的帳戶' })
+      showNotice({
+        kind: 'error',
+        text: target.parentId ? '同一母帳戶底下已有相同名稱的子帳戶' : '已有相同名稱的母帳戶',
+      })
       return
     }
 
     const nextAccounts = accounts.map((a) =>
-      a.id === target.id ? { ...a, name: trimmed } : a,
+      a.id === target.id ? { ...a, name: trimmed, note: trimmedNote } : a,
     )
     updateAccounts(nextAccounts)
     setEditingAccId(null)
-    await pushAccountsIfConnected(nextAccounts, `已將帳戶「${target.name}」更名為「${trimmed}」`)
+    await pushAccountsIfConnected(
+      nextAccounts,
+      trimmed !== target.name
+        ? `已將帳戶「${target.name}」更名為「${trimmed}」`
+        : `已更新帳戶「${trimmed}」備註`,
+    )
   }
 
   const pushCategoriesIfConnected = async (nextCategories: CategoryItem[], successText: string) => {
     if (!config.spreadsheetId.trim()) {
-      setNotice({ kind: 'info', text: `${successText}（尚未連線 Google，已先存於本機）` })
+      showNotice({ kind: 'info', text: `${successText}（尚未連線 Google，已先存於本機）` })
       return
     }
     const activeSession = await ensureGoogleAuthSession()
     if (!activeSession) {
-      setNotice({ kind: 'info', text: `${successText}（Google 授權已過期，已先存於本機）` })
+      showNotice({ kind: 'info', text: `${successText}（Google 授權已過期，已先存於本機）` })
       return
     }
     setBusy(true)
@@ -1604,9 +1839,9 @@ function App() {
         config.categoriesSheetName.trim() || 'Categories',
         nextCategories,
       )
-      setNotice({ kind: 'success', text: `${successText}，已同步至 Google Sheet` })
+      showNotice({ kind: 'success', text: `${successText}，已同步至 Google Sheet` })
     } catch (err) {
-      setNotice({
+      showNotice({
         kind: 'error',
         text: err instanceof Error ? err.message : '分類同步失敗，已先存於本機',
       })
@@ -1619,14 +1854,22 @@ function App() {
     e.preventDefault()
     const trimmed = newCatName.trim()
     if (!trimmed) {
-      setNotice({ kind: 'error', text: '請輸入分類名稱' })
+      showNotice({ kind: 'error', text: '請輸入分類名稱' })
       return
     }
+    // 母分類禁止重複（項目 4）；交易存分類名稱，子分類名稱在同類型內也不可重複
     const duplicated = categoriesList.some(
-      (c) => c.txType === catManageType && c.name === trimmed,
+      (c) =>
+        c.txType === catManageType &&
+        c.name.trim().toLowerCase() === trimmed.toLowerCase(),
     )
     if (duplicated) {
-      setNotice({ kind: 'error', text: `「${TX_TYPE_LABELS[catManageType]}」已有相同名稱的分類` })
+      showNotice({
+        kind: 'error',
+        text: newCatParentId
+          ? `「${TX_TYPE_LABELS[catManageType]}」已有相同名稱的分類`
+          : `已有相同名稱的母分類，母分類不能重複建立`,
+      })
       return
     }
 
@@ -1652,7 +1895,7 @@ function App() {
     setNewCatName('')
     setNewCatParentId('')
     setShowAddCategoryModal(false)
-    if (txType === catManageType && !category) {
+    if (txType === catManageType && parentCat && !category) {
       setCategory(trimmed)
     }
     await pushCategoriesIfConnected(nextCategories, `已新增分類「${trimmed}」`)
@@ -1661,7 +1904,7 @@ function App() {
   const handleSaveRenameCategory = async (target: CategoryItem) => {
     const trimmed = editingCatName.trim()
     if (!trimmed) {
-      setNotice({ kind: 'error', text: '分類名稱不能為空' })
+      showNotice({ kind: 'error', text: '分類名稱不能為空' })
       return
     }
     if (trimmed === target.name) {
@@ -1672,7 +1915,7 @@ function App() {
       (c) => c.id !== target.id && c.txType === target.txType && c.name === trimmed,
     )
     if (duplicated) {
-      setNotice({ kind: 'error', text: `「${TX_TYPE_LABELS[target.txType]}」已有相同名稱的分類` })
+      showNotice({ kind: 'error', text: `「${TX_TYPE_LABELS[target.txType]}」已有相同名稱的分類` })
       return
     }
 
@@ -1700,7 +1943,7 @@ function App() {
 
     const activeSession = config.spreadsheetId.trim() ? await ensureGoogleAuthSession() : null
     if (!activeSession || !config.spreadsheetId.trim()) {
-      setNotice({
+      showNotice({
         kind: 'info',
         text: `已將「${target.name}」更名為「${trimmed}」（本機更新 ${localUpdatedCount} 筆紀錄，尚未連線 Google）`,
       })
@@ -1723,12 +1966,12 @@ function App() {
         target.name,
         trimmed,
       )
-      setNotice({
+      showNotice({
         kind: 'success',
         text: `已將「${target.name}」更名為「${trimmed}」，並同步更新試算表內 ${remoteUpdatedCount} 筆既有紀錄`,
       })
     } catch (err) {
-      setNotice({
+      showNotice({
         kind: 'error',
         text: err instanceof Error ? err.message : '分類更名同步失敗',
       })
@@ -1744,8 +1987,7 @@ function App() {
     updateCategories(nextCategories)
 
     if (!cat.isArchived && txType === cat.txType && category === cat.name) {
-      const fallback = nextCategories.find((c) => c.txType === cat.txType && !c.isArchived)
-      setCategory(fallback?.name || '')
+      setCategory(firstSelectableCategoryName(nextCategories, cat.txType))
     }
 
     await pushCategoriesIfConnected(
@@ -1833,11 +2075,7 @@ function App() {
               <button
                 type="button"
                 className="btn btn-outline btn-sm"
-                onClick={() => {
-                  setListMonth(todayLabelDate.slice(0, 7))
-                  setListFilterDate(todayLabelDate)
-                  setScrollToTodayTick((n) => n + 1)
-                }}
+                onClick={jumpListToToday}
               >
                 今天
               </button>
@@ -1945,8 +2183,13 @@ function App() {
                 <div key={group.dateKey} style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                   <div className="date-group-header">
                     <span>{group.label}</span>
-                    {group.dailyExpense > 0 && (
-                      <span>支出 -${group.dailyExpense.toLocaleString()}</span>
+                    {group.dailyExpenseByCurrency.size > 0 && (
+                      <span>
+                        支出{' '}
+                        {Array.from(group.dailyExpenseByCurrency.entries())
+                          .map(([cur, amt]) => `-${formatMoney(amt, cur)}`)
+                          .join(' · ')}
+                      </span>
                     )}
                   </div>
                   {group.items.map((tx) => {
@@ -1968,12 +2211,36 @@ function App() {
                             {!tx.synced && <span className="badge pending">待同步</span>}
                           </div>
                           {tx.note && <div className="tx-meta">{tx.note}</div>}
+                          {tx.type === 'transfer' && (
+                            <div className="tx-meta">
+                              匯率 1 {txCurrency(tx, accountsById)} ={' '}
+                              {tx.exchangeRate && tx.exchangeRate > 0 ? tx.exchangeRate : 1}{' '}
+                              {tx.toCurrency || accountsById.get(tx.toAccountId || '')?.currency || ''}
+                              {' · 轉入 '}
+                              {formatMoney(
+                                txToAmount(tx),
+                                tx.toCurrency ||
+                                  accountsById.get(tx.toAccountId || '')?.currency,
+                              )}
+                            </div>
+                          )}
                         </div>
                         <div className="tx-right">
                           <span className={`tx-amount ${tx.type}`}>
                             {tx.type === 'expense' ? '-' : tx.type === 'income' ? '+' : '⇄ '}
-                            ${tx.amount.toLocaleString()}
+                            {formatMoney(tx.amount, txCurrency(tx, accountsById))}
                           </span>
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm tx-copy-btn"
+                            title="複製此筆快速記帳"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              handleCopyTransaction(tx)
+                            }}
+                          >
+                            複製
+                          </button>
                         </div>
                       </div>
                     )
@@ -1988,27 +2255,32 @@ function App() {
       {tab === 'accounts' && (
         <>
           <section className="hero-card hero-card-compact">
-            <div className="hero-split">
-              <div className="hero-split-main">
-                <div className="hero-label">淨資產</div>
-                <div className="hero-amount">
-                  {accountSummary.netWorth < 0 ? '-' : ''}$
-                  {Math.abs(accountSummary.netWorth).toLocaleString()}
+            {aggregates.byCurrency.length === 0 ? (
+              <div className="hero-label">淨資產 $0</div>
+            ) : (
+              aggregates.byCurrency.map((c) => (
+                <div key={c.currency} className="hero-split">
+                  <div className="hero-split-main">
+                    <div className="hero-label">
+                      淨資產{aggregates.byCurrency.length > 1 ? `（${c.currency}）` : ''}
+                    </div>
+                    <div className="hero-amount">{formatMoney(c.netWorth, c.currency)}</div>
+                  </div>
+                  <div className="hero-split-side">
+                    <div className="hero-stat-row">
+                      <span className="hero-stat-label">資產</span>
+                      <span className="hero-stat-val income">{formatMoney(c.assets, c.currency)}</span>
+                    </div>
+                    <div className="hero-stat-row">
+                      <span className="hero-stat-label">負債</span>
+                      <span className="hero-stat-val expense">
+                        {formatMoney(c.liabilities, c.currency)}
+                      </span>
+                    </div>
+                  </div>
                 </div>
-              </div>
-              <div className="hero-split-side">
-                <div className="hero-stat-row">
-                  <span className="hero-stat-label">資產</span>
-                  <span className="hero-stat-val income">${accountSummary.assets.toLocaleString()}</span>
-                </div>
-                <div className="hero-stat-row">
-                  <span className="hero-stat-label">負債</span>
-                  <span className="hero-stat-val expense">
-                    ${accountSummary.liabilities.toLocaleString()}
-                  </span>
-                </div>
-              </div>
-            </div>
+              ))
+            )}
           </section>
 
           <section className="card">
@@ -2082,13 +2354,13 @@ function App() {
                           </div>
                           <div className="tx-meta">
                             {children.length > 0
-                              ? `未分配 $${ownBalance.toLocaleString()} · ${children.length} 個子帳戶`
-                              : `期初 $${parent.initialBalance.toLocaleString()} · ${parent.currency}`}
+                              ? `未分配 ${formatMoney(ownBalance, parent.currency)} · ${children.length} 個子帳戶 · ${parent.currency}`
+                              : `期初 ${formatMoney(parent.initialBalance, parent.currency)} · ${parent.currency}`}
                             {parent.note ? ` · ${parent.note}` : ''}
                           </div>
                         </div>
                         <span className={`tx-amount ${physicalTotal < 0 ? 'expense' : 'income'}`}>
-                          ${physicalTotal.toLocaleString()}
+                          {formatMoney(physicalTotal, parent.currency)}
                         </span>
                       </div>
 
@@ -2113,12 +2385,13 @@ function App() {
                                     {child.isArchived && <span className="badge pending">已封存</span>}
                                   </div>
                                   <div className="tx-meta">
-                                    期初 ${child.initialBalance.toLocaleString()}
+                                    期初 {formatMoney(child.initialBalance, child.currency)} ·{' '}
+                                    {child.currency}
                                     {child.note ? ` · ${child.note}` : ''}
                                   </div>
                                 </div>
                                 <span className={`tx-amount ${childBal < 0 ? 'expense' : 'income'}`}>
-                                  ${childBal.toLocaleString()}
+                                  {formatMoney(childBal, child.currency)}
                                 </span>
                               </div>
                             )
@@ -2145,6 +2418,7 @@ function App() {
                   setCatManageType('expense')
                   setNewCatParentId('')
                   setEditingCatId(null)
+                  setCatTabParentId('')
                 }}
               >
                 支出
@@ -2156,6 +2430,7 @@ function App() {
                   setCatManageType('income')
                   setNewCatParentId('')
                   setEditingCatId(null)
+                  setCatTabParentId('')
                 }}
               >
                 收入
@@ -2164,48 +2439,128 @@ function App() {
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              onClick={() => setShowAddCategoryModal(true)}
+              onClick={() => {
+                setNewCatParentId('')
+                setShowAddCategoryModal(true)
+              }}
             >
-              +分類
+              +母分類
             </button>
           </div>
-          <p className="helper">點擊任一分類磚塊即可查看明細，並在明細視窗中進行改名或封存。</p>
-            <div className="cat-tile-grid">
-              {(() => {
-                const roots = managedCategories.filter((cat) => !cat.parentId)
-                const ordered: CategoryItem[] = []
-                for (const root of roots) {
-                  ordered.push(root)
-                  for (const child of managedCategories) {
-                    if (child.parentId === root.id) ordered.push(child)
-                  }
-                }
-                for (const cat of managedCategories) {
-                  if (cat.parentId && !roots.some((r) => r.id === cat.parentId)) {
-                    ordered.push(cat)
-                  }
-                }
-                return ordered.map((cat) => (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    className={`cat-tile ${cat.parentId ? 'sub' : ''} ${cat.isArchived ? 'archived' : ''}`}
-                    onClick={() => {
-                      setEditingCatId(null)
-                      setCatDetailPeriodMode('month')
-                      setCatDetailPeriodValue(todayLabelDate.slice(0, 7))
-                      setDetailCategoryId(cat.id)
-                    }}
-                  >
-                    <span className="cat-tile-name">
-                      {cat.parentId ? `↳ ${cat.name}` : cat.name}
-                      {cat.isArchived ? ' (封存)' : ''}
-                    </span>
-                  </button>
-                ))
-              })()}
-            </div>
-          </section>
+          <p className="helper">
+            母分類只負責匯集同一領域的子分類，本身不能被選擇記帳；切換母分類 tab 查看底下的子分類。
+          </p>
+          {(() => {
+            const groups = groupCategoriesByParent(categoriesList, catManageType, true)
+            const motherGroups = groups.filter((g) => g.parent)
+            const orphanGroup = groups.find((g) => !g.parent)
+            if (motherGroups.length === 0 && !orphanGroup) {
+              return <p className="helper">目前還沒有分類，先建立一個母分類，再在底下建立子分類。</p>
+            }
+            const activeGroup =
+              catTabParentId === '__orphan__' && orphanGroup
+                ? orphanGroup
+                : motherGroups.find((g) => g.parent!.id === catTabParentId) ||
+                  motherGroups[0] ||
+                  orphanGroup!
+            const activeParent = activeGroup.parent
+            return (
+              <>
+                <div className="cat-parent-tabs" role="tablist" aria-label="母分類">
+                  {motherGroups.map((g) => (
+                    <button
+                      key={g.parent!.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={activeParent?.id === g.parent!.id}
+                      className={`cat-parent-tab ${activeParent?.id === g.parent!.id ? 'active' : ''} ${g.parent!.isArchived ? 'archived' : ''}`}
+                      onClick={() => setCatTabParentId(g.parent!.id)}
+                    >
+                      {g.parent!.name}
+                      {g.parent!.isArchived ? ' (封存)' : ''}
+                    </button>
+                  ))}
+                  {orphanGroup && (
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={!activeParent}
+                      className={`cat-parent-tab ${!activeParent ? 'active' : ''}`}
+                      onClick={() => setCatTabParentId('__orphan__')}
+                    >
+                      未分組
+                    </button>
+                  )}
+                </div>
+                <div
+                  style={{
+                    display: 'flex',
+                    gap: '6px',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    margin: '8px 0',
+                  }}
+                >
+                  <span style={{ fontWeight: 700 }}>
+                    {activeParent ? activeParent.name : '未分組'}
+                  </span>
+                  {activeParent && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        onClick={() => {
+                          setEditingCatId(null)
+                          setCatDetailPeriodMode('month')
+                          setCatDetailPeriodValue(todayLabelDate.slice(0, 7))
+                          setDetailCategoryId(activeParent.id)
+                        }}
+                      >
+                        母分類明細
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => {
+                          setNewCatParentId(activeParent.id)
+                          setShowAddCategoryModal(true)
+                        }}
+                      >
+                        +子分類
+                      </button>
+                    </>
+                  )}
+                </div>
+                {activeGroup.children.length === 0 ? (
+                  <p className="helper">
+                    這個母分類底下還沒有子分類，點「+子分類」建立後才能用來記帳。
+                  </p>
+                ) : (
+                  <div className="cat-tile-grid">
+                    {activeGroup.children.map((cat) => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        className={`cat-tile ${cat.isArchived ? 'archived' : ''}`}
+                        onClick={() => {
+                          setEditingCatId(null)
+                          setCatDetailPeriodMode('month')
+                          setCatDetailPeriodValue(todayLabelDate.slice(0, 7))
+                          setDetailCategoryId(cat.id)
+                        }}
+                      >
+                        <span className="cat-tile-name">
+                          {cat.name}
+                          {cat.isArchived ? ' (封存)' : ''}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </>
+            )
+          })()}
+        </section>
       )}
 
       {showAddAccountModal && (
@@ -2281,6 +2636,27 @@ function App() {
                 required
               />
             </div>
+            <div className="field">
+              <label htmlFor="acc-currency">幣別</label>
+              <select
+                id="acc-currency"
+                className="select"
+                value={
+                  accParentId
+                    ? parentAccounts.find((p) => p.id === accParentId)?.currency || 'TWD'
+                    : accCurrency
+                }
+                disabled={Boolean(accParentId)}
+                onChange={(e) => setAccCurrency(e.target.value)}
+              >
+                {CURRENCY_OPTIONS.map((cur) => (
+                  <option key={cur} value={cur}>
+                    {cur}
+                  </option>
+                ))}
+              </select>
+              {accParentId && <span className="helper">子帳戶幣別跟隨母帳戶</span>}
+            </div>
             <div className="row-2">
               <div className="field">
                 <label htmlFor="acc-balance">期初餘額</label>
@@ -2323,7 +2699,7 @@ function App() {
         >
           <form className="sheet-modal" onSubmit={handleAddCategory}>
             <div className="sheet-header">
-              <h2 className="card-title">新增分類 / 子分類</h2>
+              <h2 className="card-title">{newCatParentId ? '新增子分類' : '新增母分類'}</h2>
               <button
                 type="button"
                 className="sheet-close-btn"
@@ -2356,14 +2732,14 @@ function App() {
               </button>
             </div>
             <div className="field">
-              <label htmlFor="cat-parent">上層主分類（選填，建立子分類用）</label>
+              <label htmlFor="cat-parent">上層母分類（不選則建立母分類，母分類不可被選擇記帳）</label>
               <select
                 id="cat-parent"
                 className="select"
                 value={newCatParentId}
                 onChange={(e) => setNewCatParentId(e.target.value)}
               >
-                <option value="">無（建立為主分類）</option>
+                <option value="">無（建立為母分類）</option>
                 {parentCategoriesForManage.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}
@@ -2412,12 +2788,13 @@ function App() {
                 <button
                   type="button"
                   className="icon-btn"
-                  title="修改帳戶名稱"
-                  aria-label="修改帳戶名稱"
+                  title="編輯帳戶名稱與備註"
+                  aria-label="編輯帳戶名稱與備註"
                   disabled={busy}
                   onClick={() => {
                     setEditingAccId(selectedAccountDetails.account.id)
                     setEditingAccName(selectedAccountDetails.account.name)
+                    setEditingAccNote(selectedAccountDetails.account.note || '')
                   }}
                 >
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -2454,29 +2831,50 @@ function App() {
             </div>
 
             {editingAccId === selectedAccountDetails.account.id && (
-              <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-                <input
-                  className="input"
-                  type="text"
-                  maxLength={32}
-                  value={editingAccName}
-                  onChange={(e) => setEditingAccName(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  disabled={busy}
-                  onClick={() => handleSaveRenameAccount(selectedAccountDetails.account)}
-                >
-                  儲存
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-outline btn-sm"
-                  onClick={() => setEditingAccId(null)}
-                >
-                  取消
-                </button>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <div className="field">
+                  <label htmlFor="edit-acc-name">帳戶名稱</label>
+                  <input
+                    id="edit-acc-name"
+                    className="input"
+                    type="text"
+                    maxLength={32}
+                    value={editingAccName}
+                    onChange={(e) => setEditingAccName(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="edit-acc-note">備註</label>
+                  <input
+                    id="edit-acc-note"
+                    className="input"
+                    type="text"
+                    maxLength={120}
+                    placeholder="例如：卡號末四碼"
+                    value={editingAccNote}
+                    onChange={(e) => setEditingAccNote(e.target.value)}
+                  />
+                </div>
+                <p className="helper">
+                  幣別：{selectedAccountDetails.account.currency || 'TWD'}（建立後不可變更，避免既有明細幣別錯亂）
+                </p>
+                <div className="row-2">
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => setEditingAccId(null)}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={busy}
+                    onClick={() => handleSaveRenameAccount(selectedAccountDetails.account)}
+                  >
+                    儲存
+                  </button>
+                </div>
               </div>
             )}
 
@@ -2551,8 +2949,14 @@ function App() {
             </div>
 
             <p className="helper">
-              區間合計：{selectedAccountDetails.periodNet < 0 ? '-' : ''}$
-              {Math.abs(selectedAccountDetails.periodNet).toLocaleString()}
+              區間合計：
+              {formatMoney(
+                selectedAccountDetails.periodNet,
+                selectedAccountDetails.account.currency,
+              )}
+              {selectedAccountDetails.account.note
+                ? ` · 備註：${selectedAccountDetails.account.note}`
+                : ''}
             </p>
 
             <div className="detail-tx-scroll">
@@ -2591,10 +2995,26 @@ function App() {
                             {!tx.synced && <span className="badge pending">待同步</span>}
                           </div>
                           {tx.note && <div className="tx-meta">{tx.note}</div>}
+                          {tx.type === 'transfer' && (
+                            <div className="tx-meta">
+                              匯率 1 {txCurrency(tx, accountsById)} ={' '}
+                              {tx.exchangeRate && tx.exchangeRate > 0 ? tx.exchangeRate : 1}{' '}
+                              {tx.toCurrency ||
+                                accountsById.get(tx.toAccountId || '')?.currency ||
+                                ''}
+                            </div>
+                          )}
                         </div>
                         <div className="tx-right">
                           <span className={`tx-amount ${amountClass}`}>
-                            {amountSign}${tx.amount.toLocaleString()}
+                            {amountSign}
+                            {isIncomingTransfer
+                              ? formatMoney(
+                                  txToAmount(tx),
+                                  tx.toCurrency ||
+                                    accountsById.get(tx.toAccountId || '')?.currency,
+                                )
+                              : formatMoney(tx.amount, txCurrency(tx, accountsById))}
                           </span>
                           <span className="tx-date-sub">{tx.date}</span>
                         </div>
@@ -2768,8 +3188,14 @@ function App() {
             </div>
 
             <p className="helper">
-              類型：{TX_TYPE_LABELS[selectedCategoryDetails.category.txType]} · 區間合計 $
-              {selectedCategoryDetails.totalAmount.toLocaleString()}
+              類型：{TX_TYPE_LABELS[selectedCategoryDetails.category.txType]}
+              {!selectedCategoryDetails.category.parentId ? ' · 母分類（含底下子分類）' : ''} ·
+              區間合計{' '}
+              {selectedCategoryDetails.totalsByCurrency.size === 0
+                ? '$0'
+                : Array.from(selectedCategoryDetails.totalsByCurrency.entries())
+                    .map(([cur, amt]) => formatMoney(amt, cur))
+                    .join(' · ')}
             </p>
             <div className="detail-tx-scroll">
               {selectedCategoryDetails.items.length === 0 ? (
@@ -2794,7 +3220,7 @@ function App() {
                         <div className="tx-right">
                           <span className={`tx-amount ${tx.type}`}>
                             {tx.type === 'expense' ? '-' : tx.type === 'income' ? '+' : '⇄ '}
-                            ${tx.amount.toLocaleString()}
+                            {formatMoney(tx.amount, txCurrency(tx, accountsById))}
                           </span>
                           <span className="tx-date-sub">{tx.date}</span>
                         </div>
@@ -2831,7 +3257,9 @@ function App() {
             </div>
             <div className="row-2">
               <div className="field">
-                <label htmlFor="edit-tx-amount">金額 (NT$)</label>
+                <label htmlFor="edit-tx-amount">
+                  金額 ({accountsById.get(editTxAccountId)?.currency || editingTx.currency || 'TWD'})
+                </label>
                 <input
                   id="edit-tx-amount"
                   className="input"
@@ -2839,8 +3267,8 @@ function App() {
                   readOnly
                   placeholder="點擊開啟計算機"
                   value={editTxAmount}
-                  onClick={() => {
-                    setCalcExpr(editTxAmount || '')
+                  onClick={(e) => {
+                    e.currentTarget.blur()
                     setCalcTarget('edit')
                   }}
                   required
@@ -2867,17 +3295,22 @@ function App() {
                   value={editTxCategory}
                   onChange={(e) => setEditTxCategory(e.target.value)}
                 >
-                  {categoriesList
-                    .filter((c) => c.txType === editingTx.type && !c.isArchived)
-                    .map((c) => (
-                      <option key={c.id} value={c.name}>
-                        {c.parentId ? `↳ ${c.name}` : c.name}
-                      </option>
-                    ))}
-                  {!categoriesList.some(
-                    (c) => c.txType === editingTx.type && !c.isArchived && c.name === editTxCategory,
+                  {groupCategoriesByParent(categoriesList, editingTx.type).map((group) => (
+                    <optgroup
+                      key={group.parent?.id || '__orphan__'}
+                      label={group.parent ? group.parent.name : '未分組'}
+                    >
+                      {group.children.map((c) => (
+                        <option key={c.id} value={c.name}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                  {!selectableCategories(categoriesList, editingTx.type).some(
+                    (c) => c.name === editTxCategory,
                   ) && (
-                    <option value={editTxCategory}>{editTxCategory}</option>
+                    <option value={editTxCategory}>{editTxCategory}（舊紀錄分類）</option>
                   )}
                 </select>
               </div>
@@ -2918,6 +3351,33 @@ function App() {
                 </div>
               )}
             </div>
+            {editingTx.type === 'transfer' && (
+              <div className="field">
+                <label htmlFor="edit-tx-rate">
+                  匯率（1 {accountsById.get(editTxAccountId)?.currency || 'TWD'} = ?{' '}
+                  {accountsById.get(editTxToAccountId)?.currency || ''}）
+                </label>
+                <input
+                  id="edit-tx-rate"
+                  className="input"
+                  type="number"
+                  inputMode="decimal"
+                  min="0"
+                  step="any"
+                  value={editTxExchangeRate}
+                  onChange={(e) => setEditTxExchangeRate(e.target.value)}
+                />
+                <span className="helper">
+                  轉入金額約{' '}
+                  {formatMoney(
+                    Math.round(
+                      (Number(editTxAmount) || 0) * (Number(editTxExchangeRate) || 0) * 100,
+                    ) / 100,
+                    accountsById.get(editTxToAccountId)?.currency,
+                  )}
+                </span>
+              </div>
+            )}
             <div className="field">
               <label htmlFor="edit-tx-note">備註（選填）</label>
               <input
@@ -2929,6 +3389,14 @@ function App() {
                 onChange={(e) => setEditTxNote(e.target.value)}
               />
             </div>
+            <button
+              type="button"
+              className="btn btn-outline"
+              disabled={busy}
+              onClick={() => handleCopyTransaction(editingTx)}
+            >
+              複製此筆快速記帳
+            </button>
             <div className="row-2">
               <button
                 type="button"
@@ -3009,7 +3477,9 @@ function App() {
             </div>
 
             <div className="field">
-              <label htmlFor="amount">金額 (NT$)</label>
+              <label htmlFor="amount">
+                金額 ({accountsById.get(accountId)?.currency || 'TWD'})
+              </label>
               <input
                 id="amount"
                 className="input"
@@ -3017,8 +3487,8 @@ function App() {
                 readOnly
                 placeholder="點擊輸入金額（支援加減乘除）"
                 value={amountInput}
-                onClick={() => {
-                  setCalcExpr(amountInput || '')
+                onClick={(e) => {
+                  e.currentTarget.blur()
                   setCalcTarget('add')
                 }}
                 required
@@ -3038,7 +3508,7 @@ function App() {
                 >
                   <span>
                     {orderedActiveCategories.length === 0
-                      ? '目前無可用分類（點此或前往分類頁新增）'
+                      ? '目前無可用子分類（請到分類頁在母分類底下建立）'
                       : categoryDisplayMap.get(`${txType}::${category}`) || category || '請選擇分類'}
                   </span>
                   <span className="picker-trigger-arrow" aria-hidden="true">
@@ -3111,7 +3581,9 @@ function App() {
                   />
                 </div>
                 <div className="field">
-                  <label htmlFor="transfer-fee">手續費（選填）</label>
+                  <label htmlFor="transfer-fee">
+                    手續費（{accountsById.get(accountId)?.currency || 'TWD'}，選填）
+                  </label>
                   <input
                     id="transfer-fee"
                     className="input"
@@ -3124,6 +3596,35 @@ function App() {
                     onChange={(e) => setFeeInput(e.target.value)}
                   />
                 </div>
+              </div>
+            )}
+
+            {txType === 'transfer' && (
+              <div className="field">
+                <label htmlFor="transfer-rate">
+                  匯率（1 {accountsById.get(accountId)?.currency || 'TWD'} = ?{' '}
+                  {accountsById.get(toAccountId)?.currency || ''}，預設 1）
+                </label>
+                <input
+                  id="transfer-rate"
+                  className="input"
+                  type="number"
+                  inputMode="decimal"
+                  min="0"
+                  step="any"
+                  placeholder="1"
+                  value={exchangeRateInput}
+                  onChange={(e) => setExchangeRateInput(e.target.value)}
+                />
+                <span className="helper">
+                  轉入金額約{' '}
+                  {formatMoney(
+                    Math.round(
+                      (Number(amountInput) || 0) * (Number(exchangeRateInput) || 0) * 100,
+                    ) / 100,
+                    accountsById.get(toAccountId)?.currency,
+                  )}
+                </span>
               </div>
             )}
 
@@ -3148,6 +3649,7 @@ function App() {
                 onClick={() => {
                   setAmountInput('')
                   setFeeInput('')
+                  setExchangeRateInput('1')
                   setNote('')
                   setShowAddTxModal(false)
                 }}
@@ -3163,88 +3665,18 @@ function App() {
       )}
 
       {calcTarget && (
-        <div
-          className="modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          style={{ zIndex: 60 }}
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setCalcTarget(null)
+        <Calculator
+          initialValue={calcTarget === 'add' ? amountInput : editTxAmount}
+          onClose={() => setCalcTarget(null)}
+          onInvalid={() =>
+            showNotice({ kind: 'error', text: '請輸入有效且大於 0 的算式或金額' })
+          }
+          onConfirm={(valStr) => {
+            if (calcTarget === 'add') setAmountInput(valStr)
+            else setEditTxAmount(valStr)
+            setCalcTarget(null)
           }}
-        >
-          <div className="sheet-modal">
-            <div className="sheet-header">
-              <h2 className="card-title">計算機輸入金額</h2>
-              <button
-                type="button"
-                className="sheet-close-btn"
-                aria-label="關閉"
-                onClick={() => setCalcTarget(null)}
-              >
-                ✕
-              </button>
-            </div>
-            <div className="calc-display">{calcExpr || '0'}</div>
-            <div className="calc-grid">
-              {[
-                'C', '÷', '×', '⌫',
-                '7', '8', '9', '-',
-                '4', '5', '6', '+',
-                '1', '2', '3', '=',
-                '0', '00', '.', '確定',
-              ].map((key) => {
-                const isOp = key === '÷' || key === '×' || key === '-' || key === '+' || key === '='
-                const isClear = key === 'C' || key === '⌫'
-                const isConfirm = key === '確定'
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    className={`calc-key ${isOp ? 'op' : ''} ${isClear ? 'clear' : ''} ${isConfirm ? 'confirm' : ''}`}
-                    onClick={() => {
-                      if (key === 'C') {
-                        setCalcExpr('')
-                        return
-                      }
-                      if (key === '⌫') {
-                        setCalcExpr((prev) => prev.slice(0, -1))
-                        return
-                      }
-                      if (key === '=') {
-                        const res = evaluateArithmetic(calcExpr)
-                        if (res !== null) setCalcExpr(String(res))
-                        return
-                      }
-                      if (key === '確定') {
-                        const res = evaluateArithmetic(calcExpr || '0')
-                        if (res === null || res <= 0) {
-                          setNotice({ kind: 'error', text: '請輸入有效且大於 0 的算式或金額' })
-                          return
-                        }
-                        const valStr = String(res)
-                        if (calcTarget === 'add') setAmountInput(valStr)
-                        else setEditTxAmount(valStr)
-                        setCalcTarget(null)
-                        return
-                      }
-                      setCalcExpr((prev) => {
-                        const operators = new Set(['+', '-', '×', '÷'])
-                        if (operators.has(key)) {
-                          if (!prev) return prev
-                          const last = prev[prev.length - 1]
-                          if (operators.has(last)) return prev.slice(0, -1) + key
-                        }
-                        return prev + key
-                      })
-                    }}
-                  >
-                    {key}
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-        </div>
+        />
       )}
 
       {pickerMode && (
@@ -3284,28 +3716,42 @@ function App() {
               onChange={(e) => setPickerSearch(e.target.value)}
             />
             {pickerMode === 'category' ? (
-              <div className="tx-list">
-                {orderedActiveCategories
-                  .filter((cat) => {
-                    const kw = pickerSearch.trim().toLowerCase()
+              <div className="tx-list picker-scroll">
+                {categoryGroups.map((group) => {
+                  const kw = pickerSearch.trim().toLowerCase()
+                  const children = group.children.filter((cat) => {
                     if (!kw) return true
-                    const full = (categoryDisplayMap.get(`${txType}::${cat.name}`) || cat.name).toLowerCase()
+                    const full = `${group.parent?.name || ''} ${cat.name}`.toLowerCase()
                     return full.includes(kw)
                   })
-                  .map((cat) => (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      className={`picker-option ${cat.parentId && !pickerSearch.trim() ? 'sub-option' : ''} ${category === cat.name ? 'selected' : ''}`}
-                      onClick={() => {
-                        setCategory(cat.name)
-                        setPickerMode(null)
-                      }}
-                    >
-                      <span>{cat.parentId ? `↳ ${cat.name}` : cat.name}</span>
-                      {category === cat.name && <span className="badge synced">已選</span>}
-                    </button>
-                  ))}
+                  if (children.length === 0) return null
+                  return (
+                    <div key={group.parent?.id || '__orphan__'} className="picker-group">
+                      <div className="picker-group-header">
+                        {group.parent ? group.parent.name : '未分組'}
+                      </div>
+                      {children.map((cat) => (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          className={`picker-option sub-option ${category === cat.name ? 'selected' : ''}`}
+                          onClick={() => {
+                            setCategory(cat.name)
+                            setPickerMode(null)
+                          }}
+                        >
+                          <span>{cat.name}</span>
+                          {category === cat.name && <span className="badge synced">已選</span>}
+                        </button>
+                      ))}
+                    </div>
+                  )
+                })}
+                {orderedActiveCategories.length === 0 && (
+                  <p className="helper">
+                    目前沒有可用的子分類，請先到「分類」頁在母分類底下建立子分類。
+                  </p>
+                )}
               </div>
             ) : (
               <div className="tx-list">
@@ -3334,9 +3780,10 @@ function App() {
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
                           <span>{acc.parentId ? `↳ ${acc.name}` : acc.name}</span>
                           <span className="badge synced">{ACCOUNT_TYPE_LABELS[acc.type]}</span>
+                          <span className="badge">{acc.currency || 'TWD'}</span>
                         </span>
                         <span className={`tx-amount ${bal < 0 ? 'expense' : 'income'}`}>
-                          ${bal.toLocaleString()}
+                          {formatMoney(bal, acc.currency)}
                         </span>
                       </button>
                     )
@@ -3438,6 +3885,71 @@ function App() {
               </button>
             </div>
           </section>
+
+          <section className="card">
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '8px',
+              }}
+            >
+              <h2 className="card-title" style={{ marginBottom: 0 }}>
+                提示紀錄（本次開啟）
+              </h2>
+              {noticeLog.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  onClick={() => setNoticeLog([])}
+                >
+                  清除
+                </button>
+              )}
+            </div>
+            <p className="helper">本次打開服務後收到的所有提示，附彈出時間；重新開啟服務即清空。</p>
+            {noticeLog.length === 0 ? (
+              <p className="helper">本次開啟尚未收到任何提示。</p>
+            ) : (
+              <div className="tx-list notice-log-list">
+                {noticeLog.map((entry) => (
+                  <div key={entry.id} className="tx-item">
+                    <div className="tx-left">
+                      <div className="tx-title">
+                        <span
+                          className={`badge ${
+                            entry.kind === 'success'
+                              ? 'synced'
+                              : entry.kind === 'error'
+                                ? 'pending'
+                                : ''
+                          }`}
+                        >
+                          {entry.kind === 'success'
+                            ? '成功'
+                            : entry.kind === 'error'
+                              ? '錯誤'
+                              : '資訊'}
+                        </span>
+                        <span>{entry.text}</span>
+                      </div>
+                    </div>
+                    <span className="tx-date-sub">
+                      {entry.at.toLocaleString('zh-TW', {
+                        month: '2-digit',
+                        day: '2-digit',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        second: '2-digit',
+                        hour12: false,
+                      })}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
         </>
       )}
 
@@ -3459,9 +3971,7 @@ function App() {
                     type="button"
                     className="btn btn-primary btn-sm"
                     onClick={() => {
-                      const defaultCat =
-                        categoriesList.find((c) => c.txType === recTxType && !c.isArchived)?.name ||
-                        ''
+                      const defaultCat = firstSelectableCategoryName(categoriesList, recTxType)
                       setEditingRecurringId(null)
                       setRecAmount('')
                       setRecDayOfMonth('')
@@ -3508,8 +4018,7 @@ function App() {
                       className={recTxType === t ? `active ${t}` : ''}
                       onClick={() => {
                         setRecTxType(t)
-                        const firstCat =
-                          categoriesList.find((c) => c.txType === t && !c.isArchived)?.name || ''
+                        const firstCat = firstSelectableCategoryName(categoriesList, t)
                         setRecCategory(firstCat)
                       }}
                     >
@@ -3520,7 +4029,7 @@ function App() {
 
                 <div className="row-2">
                   <div className="field">
-                    <label htmlFor="rec-amount">金額 (NT$)</label>
+                    <label htmlFor="rec-amount">金額 ({accountsById.get(recAccountId)?.currency || 'TWD'})</label>
                     <input
                       id="rec-amount"
                       className="input"
@@ -3558,14 +4067,18 @@ function App() {
                       value={recCategory}
                       onChange={(e) => setRecCategory(e.target.value)}
                     >
-                      {categoriesList
-                        .filter((c) => c.txType === recTxType && !c.isArchived)
-                        .sort((a, b) => a.sortOrder - b.sortOrder)
-                        .map((c) => (
-                          <option key={c.id} value={c.name}>
-                            {c.name}
-                          </option>
-                        ))}
+                      {groupCategoriesByParent(categoriesList, recTxType).map((group) => (
+                        <optgroup
+                          key={group.parent?.id || '__orphan__'}
+                          label={group.parent ? group.parent.name : '未分組'}
+                        >
+                          {group.children.map((c) => (
+                            <option key={c.id} value={c.name}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ))}
                     </select>
                   </div>
                 )}
@@ -3606,6 +4119,25 @@ function App() {
                     </div>
                   )}
                 </div>
+
+                {recTxType === 'transfer' && (
+                  <div className="field">
+                    <label htmlFor="rec-rate">
+                      匯率（1 {accountsById.get(recAccountId)?.currency || 'TWD'} = ?{' '}
+                      {accountsById.get(recToAccountId)?.currency || ''}，預設 1）
+                    </label>
+                    <input
+                      id="rec-rate"
+                      className="input"
+                      type="number"
+                      inputMode="decimal"
+                      min="0"
+                      step="any"
+                      value={recExchangeRate}
+                      onChange={(e) => setRecExchangeRate(e.target.value)}
+                    />
+                  </div>
+                )}
 
                 <div className="field">
                   <label htmlFor="rec-note">備註（選填）</label>
@@ -3658,6 +4190,9 @@ function App() {
                           </span>
                         </div>
                         <div className="tx-meta">
+                          {rule.txType === 'transfer'
+                            ? `匯率 1 ${accountsById.get(rule.accountId)?.currency || 'TWD'} = ${rule.exchangeRate && rule.exchangeRate > 0 ? rule.exchangeRate : 1} ${accountsById.get(rule.toAccountId || '')?.currency || ''} · `
+                            : ''}
                           {rule.dayOfMonth ? `每月 ${rule.dayOfMonth} 日` : '手動觸發'}
                           {rule.note ? ` · ${rule.note}` : ''}
                           {rule.lastPostedMonth ? ` · 上次入帳 ${rule.lastPostedMonth}` : ' · 尚未入帳'}
@@ -3666,7 +4201,10 @@ function App() {
                       <div className="tx-right" style={{ gap: '6px' }}>
                         <span className={`tx-amount ${rule.txType}`}>
                           {rule.txType === 'expense' ? '-' : rule.txType === 'income' ? '+' : '⇄ '}
-                          ${rule.amount.toLocaleString()}
+                          {formatMoney(
+                            rule.amount,
+                            accountsById.get(rule.accountId)?.currency,
+                          )}
                         </span>
                         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: '4px' }}>
                           <button
@@ -3689,6 +4227,13 @@ function App() {
                               setRecAmount(String(rule.amount))
                               setRecAccountId(rule.accountId)
                               setRecToAccountId(rule.toAccountId || activeAccounts[0]?.id || '')
+                              setRecExchangeRate(
+                                String(
+                                  rule.exchangeRate && rule.exchangeRate > 0
+                                    ? rule.exchangeRate
+                                    : 1,
+                                ),
+                              )
                               setRecDayOfMonth(rule.dayOfMonth ? String(rule.dayOfMonth) : '')
                               setRecNote(rule.note || '')
                               setShowAddRecurringForm(true)

@@ -39,6 +39,16 @@ export function loadTransactions(): Transaction[] {
       createdAt: tx.createdAt || '',
       relatedId: tx.relatedId || '',
       synced: Boolean(tx.synced),
+      currency: tx.currency || '',
+      toCurrency: tx.toCurrency || '',
+      exchangeRate:
+        tx.exchangeRate !== undefined && Number(tx.exchangeRate) > 0
+          ? Number(tx.exchangeRate)
+          : undefined,
+      toAmount:
+        tx.toAmount !== undefined && Number.isFinite(Number(tx.toAmount))
+          ? Number(tx.toAmount)
+          : undefined,
     }))
   } catch {
     return []
@@ -131,6 +141,10 @@ export function loadRecurringRules(): RecurringRule[] {
       note: rule.note || '',
       lastPostedMonth: rule.lastPostedMonth || '',
       isActive: rule.isActive !== false,
+      exchangeRate:
+        rule.exchangeRate !== undefined && Number(rule.exchangeRate) > 0
+          ? Number(rule.exchangeRate)
+          : undefined,
     }))
   } catch {
     return []
@@ -153,6 +167,7 @@ export function loadSyncConfig(): SyncConfig {
     accountsSheetName: 'Accounts',
     categoriesSheetName: 'Categories',
     recurringSheetName: 'Recurring',
+    summarySheetName: 'Summary',
   }
 
   try {
@@ -167,6 +182,7 @@ export function loadSyncConfig(): SyncConfig {
       accountsSheetName: parsed.accountsSheetName?.trim() || 'Accounts',
       categoriesSheetName: parsed.categoriesSheetName?.trim() || 'Categories',
       recurringSheetName: parsed.recurringSheetName?.trim() || 'Recurring',
+      summarySheetName: parsed.summarySheetName?.trim() || 'Summary',
     }
   } catch {
     return defaults

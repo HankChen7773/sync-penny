@@ -1156,3 +1156,83 @@ input[type='date'].input {
   color: #ffffff;
   border-color: transparent;
 }
+
+/* --- 2026-12-24 項目 1-13 --- */
+/* iOS Safari 對字體 <16px 的輸入框會自動放大畫面（項目 9），統一 16px */
+.input,
+.select,
+textarea.input {
+  font-size: 16px;
+}
+
+/* 消除雙擊縮放延遲，計算機/按鈕反應更快（項目 9） */
+button,
+.calc-key,
+.picker-option,
+.cat-tile,
+.cat-parent-tab {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.calc-key {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* 母分類 tab（項目 2） */
+.cat-parent-tabs {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 4px 2px 8px;
+  scrollbar-width: none;
+}
+.cat-parent-tabs::-webkit-scrollbar {
+  display: none;
+}
+.cat-parent-tab {
+  flex: 0 0 auto;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(30, 41, 59, 0.55);
+  color: #cbd5e1;
+  border-radius: 999px;
+  padding: 7px 14px;
+  font-size: 0.86rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cat-parent-tab.active {
+  background: linear-gradient(135deg, #3b82f6 0%, #06b6d4 100%);
+  color: #fff;
+  border-color: transparent;
+}
+.cat-parent-tab.archived {
+  opacity: 0.55;
+}
+
+/* 記帳分類選單依母分類分組（項目 3） */
+.picker-scroll {
+  max-height: 55dvh;
+  overflow-y: auto;
+}
+.picker-group-header {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #94a3b8;
+  padding: 10px 4px 4px;
+  letter-spacing: 0.04em;
+}
+
+/* 複製交易按鈕（項目 12） */
+.tx-copy-btn {
+  padding: 2px 8px;
+  font-size: 0.7rem;
+}
+
+/* 提示紀錄（項目 13） */
+.notice-log-list {
+  max-height: 320px;
+  overflow-y: auto;
+}

@@ -1,8 +1,7 @@
 import {
   type Account,
   type CategoryItem,
-  EXPENSE_CATEGORIES,
-  INCOME_CATEGORIES,
+  DEFAULT_CATEGORY_GROUPS,
   type TransactionType,
 } from './types'
 
@@ -63,22 +62,30 @@ export function createDefaultAccounts(): Account[] {
 }
 
 export function createDefaultCategories(): CategoryItem[] {
-  return [
-    ...EXPENSE_CATEGORIES.map((name, idx) => ({
-      id: generateCategoryId('expense'),
-      name,
+  const result: CategoryItem[] = []
+  const orderByType: Record<string, number> = { expense: 0, income: 0 }
+  for (const group of DEFAULT_CATEGORY_GROUPS) {
+    const parentId = generateCategoryId(group.txType)
+    orderByType[group.txType] += 1
+    result.push({
+      id: parentId,
+      name: group.parent,
       parentId: '',
-      txType: 'expense' as const,
+      txType: group.txType,
       isArchived: false,
-      sortOrder: idx + 1,
-    })),
-    ...INCOME_CATEGORIES.map((name, idx) => ({
-      id: generateCategoryId('income'),
-      name,
-      parentId: '',
-      txType: 'income' as const,
-      isArchived: false,
-      sortOrder: idx + 1,
-    })),
-  ]
+      sortOrder: orderByType[group.txType],
+    })
+    for (const child of group.children) {
+      orderByType[group.txType] += 1
+      result.push({
+        id: generateCategoryId(group.txType),
+        name: child,
+        parentId,
+        txType: group.txType,
+        isArchived: false,
+        sortOrder: orderByType[group.txType],
+      })
+    }
+  }
+  return result
 }
