@@ -2596,9 +2596,11 @@ function App() {
                             {physical.isArchived && <span className="badge pending">已封存</span>}
                           </div>
                           <div className="tx-meta">
+                            {`起始金額 ${formatMoney(signedBalance(physical, physical.initialBalance), physical.currency)}（已計入餘額）`}
                             {pairs.length > 0
-                              ? `未分配 ${formatMoney(signedBalance(physical, unallocated), physical.currency)} · 依標籤分配至 ${pairs.length} 個虛擬帳戶 · ${physical.currency}`
-                              : `起始金額 ${formatMoney(physical.initialBalance, physical.currency)} · ${physical.currency}`}
+                              ? ` · 未分配 ${formatMoney(signedBalance(physical, unallocated), physical.currency)} · 依標籤分配至 ${pairs.length} 個虛擬帳戶`
+                              : ''}
+                            {` · ${physical.currency}`}
                             {physical.note ? ` · ${physical.note}` : ''}
                           </div>
                         </div>
@@ -3289,7 +3291,17 @@ function App() {
             </div>
 
             <p className="helper">
-              區間合計：
+              目前餘額（含起始金額）：
+              {formatMoney(
+                signedBalance(
+                  selectedAccountDetails.account,
+                  accountBalances.get(selectedAccountDetails.account.id) ?? 0,
+                ),
+                selectedAccountDetails.account.kind === 'virtual'
+                  ? 'TWD'
+                  : selectedAccountDetails.account.currency,
+              )}
+              {' · '}區間合計：
               {formatMoney(
                 selectedAccountDetails.periodNet,
                 selectedAccountDetails.account.kind === 'virtual'
@@ -4206,11 +4218,6 @@ function App() {
         <>
           <section className="card">
             <h2 className="card-title">Google 帳戶設定</h2>
-            <p className="helper">
-              登入 Google 後會自動在你的雲端硬碟建立或連結專屬的「SyncPenny 帳本」試算表（採用{' '}
-              <code>drive.file</code> 最小權限，只存取此帳本）。
-            </p>
-
             {config.spreadsheetId.trim() && (
               <div className="banner success">
                 <span>
@@ -4289,7 +4296,7 @@ function App() {
                   setShowRecurringModal(true)
                 }}
               >
-                管理 ({recurringRules.length})
+                管理
               </button>
             </div>
           </section>
@@ -4304,7 +4311,7 @@ function App() {
               }}
             >
               <h2 className="card-title" style={{ marginBottom: 0 }}>
-                提示紀錄（本次開啟）
+                提示紀錄
               </h2>
               {noticeLog.length > 0 && (
                 <button
@@ -4323,7 +4330,7 @@ function App() {
                 </button>
               )}
             </div>
-            <p className="helper">本次打開服務後收到的所有提示，附彈出時間；重新開啟服務即清空。</p>
+            <p className="helper">僅本次開啟服務所收到的提示訊息紀錄。</p>
             {noticeLog.length === 0 ? (
               <p className="helper">本次開啟尚未收到任何提示。</p>
             ) : (

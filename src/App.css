@@ -1278,3 +1278,12 @@ button,
 
 /* 分類項目文字上下置中 */
 .cat-row { display:flex; align-items:center; min-height:42px; line-height:1.2; padding-top:0; padding-bottom:0; }
+
+
+/* x 旁邊的 icon 按鈕與 x 按鈕同大小、同 icon 尺寸 */
+.sheet-header .icon-btn { width:32px; height:32px; flex-shrink:0; }
+.sheet-header .icon-btn svg { width:16px; height:16px; }
+.sheet-close-btn { width:32px; height:32px; flex-shrink:0; font-size:16px; line-height:1; padding:0; }
+/* 非 x 旁邊的 + 按鈕：圓潤方形 */
+.icon-btn-primary { border-radius:12px; }
+.fab-add-btn { border-radius:16px; }
