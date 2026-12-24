@@ -88,6 +88,7 @@ function syncCloudInvoices() {
       var row = byNumber[inv.invoiceNumber];
       row[12] = inv.prizeStatus;
       row[13] = inv.prizeAmount;
+      if (row[14] !== '已入帳') row[18] = buildNote(inv);
       row[19] = fetchedAt;
     } else {
       byNumber[inv.invoiceNumber] = [
@@ -118,10 +119,9 @@ function syncCloudInvoices() {
 
 function buildNote(inv) {
   var parts = [];
-  if (inv.sellerName) parts.push(inv.sellerName);
-  parts.push('發票 ' + inv.invoiceNumber);
   if (inv.items) parts.push(inv.items);
-  return parts.join(' · ');
+  if (inv.sellerName) parts.push(inv.sellerName);
+  return parts.join('。');
 }
 
 function getOrCreateSheet() {

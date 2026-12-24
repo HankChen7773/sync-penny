@@ -1364,6 +1364,7 @@ function App() {
       if (Number.isFinite(last) && Date.now() - last < 60 * 60 * 1000) return
     }
     invoiceSyncInFlightRef.current = true
+    if (force) showNotice({ kind: 'info', text: '雲端發票同步中…' })
     try {
       const res = await fetch(url, {
         method: 'POST',
