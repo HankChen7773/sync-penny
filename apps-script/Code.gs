@@ -117,6 +117,12 @@ function syncCloudInvoices() {
   return { added: added, total: kept.length, removed: removed };
 }
 
+function formatQty(qty) {
+  var n = Number(qty);
+  if (!isFinite(n)) return String(qty);
+  return String(Math.round(n * 10000) / 10000);
+}
+
 function buildNote(inv) {
   var parts = [];
   if (inv.items) parts.push(inv.items);
@@ -271,7 +277,7 @@ function normalizeInvoice(raw, period) {
       var qty = pick(it, ['quantity', 'qty', 'count', 'amount_quantity', '數量']);
       var subtotal = pick(it, ['subtotal', 'amount', 'total', 'price', '小計']);
       var s = String(name || '');
-      if (qty) s += ' x' + qty;
+      if (qty) s += ' x' + formatQty(qty);
       if (subtotal) s += ' $' + subtotal;
       return s;
     }).filter(Boolean).join('、');
