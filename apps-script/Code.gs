@@ -122,7 +122,13 @@ function buildNote(inv) {
 }
 
 function getOrCreateSheet() {
+  // 綁定試算表時用 active；獨立專案（script.google.com 建立）則讀指令碼屬性 SPREADSHEET_ID
   var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) {
+    var id = PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID');
+    if (!id) throw new Error('獨立專案需在指令碼屬性設定 SPREADSHEET_ID（帳本試算表 ID）');
+    ss = SpreadsheetApp.openById(id);
+  }
   var sheet = ss.getSheetByName(SHEET_NAME);
   if (!sheet) sheet = ss.insertSheet(SHEET_NAME);
   return sheet;

@@ -5,6 +5,8 @@
 ## 一次性設定
 
 1. 開啟 SyncPenny 帳本 Google Sheet → 擴充功能 → Apps Script。
+   （若因多帳號登入打不開，改到 https://script.google.com 新增獨立專案，
+   並在指令碼屬性多加 `SPREADSHEET_ID` = 帳本試算表 ID，其餘步驟相同。）
 2. 把 `Code.gs` 全部內容貼進編輯器（取代預設的 `myFunction`），存檔。
 3. 左側「專案設定」（齒輪）→「指令碼屬性」→ 新增兩個屬性：
    - `INVOICE_MCP_KEY`：發票存摺 App 產生的 `inv_` 開頭金鑰
