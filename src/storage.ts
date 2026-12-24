@@ -34,7 +34,9 @@ export function loadTransactions(): Transaction[] {
       category: tx.category || '其他',
       amount: Number(tx.amount) || 0,
       accountId: tx.accountId || '',
+      virtualAccountId: tx.virtualAccountId || '',
       toAccountId: tx.toAccountId || '',
+      toVirtualAccountId: tx.toVirtualAccountId || '',
       note: tx.note || '',
       createdAt: tx.createdAt || '',
       relatedId: tx.relatedId || '',
@@ -136,7 +138,9 @@ export function loadRecurringRules(): RecurringRule[] {
       category: rule.category || '其他',
       amount: Number(rule.amount) || 0,
       accountId: rule.accountId || '',
+      virtualAccountId: rule.virtualAccountId || '',
       toAccountId: rule.toAccountId || '',
+      toVirtualAccountId: rule.toVirtualAccountId || '',
       dayOfMonth: Math.min(31, Math.max(1, Number(rule.dayOfMonth) || 1)),
       note: rule.note || '',
       lastPostedMonth: rule.lastPostedMonth || '',
@@ -240,4 +244,61 @@ export function clearAllLocalData(): void {
   localStorage.removeItem(CONFIG_STORAGE_KEY)
   localStorage.removeItem(AUTH_SESSION_STORAGE_KEY)
   localStorage.removeItem(AUTH_HISTORY_STORAGE_KEY)
+}
+
+/**
+ * 舊模型遷移：舊交易只存一個帳戶，可能是虛擬（子）帳戶。
+ * 新模型交易同時存實體 + 虛擬：舊帳戶若是虛擬帳戶，
+ * 實體改為其依附的實體帳戶、虛擬填該帳戶；若是實體帳戶，虛擬填無。
+ */
+export function migrateTransactionAccountRefs(
+  accounts: Account[],
+  transactions: Transaction[],
+): Transaction[] {
+  const byId = new Map(accounts.map((a) => [a.id, a]))
+  const resolve = (accountId: string, virtualId?: string) => {
+    if (virtualId) return { accountId, virtualAccountId: virtualId }
+    const acc = byId.get(accountId)
+    if (acc?.parentId) return { accountId: acc.parentId, virtualAccountId: acc.id }
+    return { accountId, virtualAccountId: '' }
+  }
+  return transactions.map((tx) => {
+    const from = resolve(tx.accountId, tx.virtualAccountId)
+    const to = tx.toAccountId
+      ? resolve(tx.toAccountId, tx.toVirtualAccountId)
+      : { accountId: tx.toAccountId || '', virtualAccountId: '' }
+    return {
+      ...tx,
+      accountId: from.accountId,
+      virtualAccountId: from.virtualAccountId,
+      toAccountId: to.accountId,
+      toVirtualAccountId: to.virtualAccountId,
+    }
+  })
+}
+
+export function migrateRecurringAccountRefs(
+  accounts: Account[],
+  rules: RecurringRule[],
+): RecurringRule[] {
+  const byId = new Map(accounts.map((a) => [a.id, a]))
+  const resolve = (accountId: string, virtualId?: string) => {
+    if (virtualId) return { accountId, virtualAccountId: virtualId }
+    const acc = byId.get(accountId)
+    if (acc?.parentId) return { accountId: acc.parentId, virtualAccountId: acc.id }
+    return { accountId, virtualAccountId: '' }
+  }
+  return rules.map((rule) => {
+    const from = resolve(rule.accountId, rule.virtualAccountId)
+    const to = rule.toAccountId
+      ? resolve(rule.toAccountId, rule.toVirtualAccountId)
+      : { accountId: rule.toAccountId || '', virtualAccountId: '' }
+    return {
+      ...rule,
+      accountId: from.accountId,
+      virtualAccountId: from.virtualAccountId,
+      toAccountId: to.accountId,
+      toVirtualAccountId: to.virtualAccountId,
+    }
+  })
 }

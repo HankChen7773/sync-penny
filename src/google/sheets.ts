@@ -27,14 +27,16 @@ export const SHEET_HEADERS = [
   '轉入幣別',
   '匯率',
   '轉入金額',
+  '虛擬帳戶',
+  '轉入虛擬帳戶',
 ]
 
 export const ACCOUNT_HEADERS = [
   'ID',
   '帳戶名稱',
-  '上層帳戶',
+  '依附實體帳戶',
   '帳戶類型',
-  '期初餘額',
+  '起始金額',
   '幣別',
   '封存',
   '備註',
@@ -61,6 +63,8 @@ export const RECURRING_HEADERS = [
   '上次入帳月份',
   '啟用',
   '匯率',
+  '虛擬帳戶',
+  '轉入虛擬帳戶',
 ]
 
 async function parseGoogleResponse<T>(res: Response): Promise<T> {
@@ -315,7 +319,7 @@ export async function syncAccountsToSheet(
       acc.name,
       acc.parentId || '',
       acc.type === 'liability' ? '負債' : '資產',
-      acc.initialBalance,
+      acc.parentId ? 0 : acc.initialBalance,
       acc.currency,
       acc.isArchived ? 'TRUE' : 'FALSE',
       acc.note,
@@ -428,6 +432,8 @@ function transactionToRow(tx: Transaction): Array<string | number> {
     isTransfer ? tx.toCurrency || '' : '',
     isTransfer ? tx.exchangeRate ?? 1 : '',
     isTransfer ? txToAmount(tx) : '',
+    tx.virtualAccountId || '',
+    isTransfer ? tx.toVirtualAccountId || '' : '',
   ]
 }
 
@@ -439,7 +445,7 @@ export async function appendTransactionsToSheet(
 ): Promise<void> {
   if (transactions.length === 0) return
 
-  const range = `${sheetName}!A:N`
+  const range = `${sheetName}!A:P`
   const values = transactions.map(transactionToRow)
 
   const res = await fetch(
@@ -482,7 +488,7 @@ export async function updateTransactionInSheet(
   if (rowIndex === -1) return false
 
   const rowNumber = rowIndex + 2
-  const updateRange = `${sheetName}!A${rowNumber}:N${rowNumber}`
+  const updateRange = `${sheetName}!A${rowNumber}:P${rowNumber}`
   const values = [transactionToRow(tx)]
 
   await parseGoogleResponse(
@@ -567,7 +573,7 @@ export async function fetchTransactionsFromSheet(
   spreadsheetId: string,
   sheetName: string,
 ): Promise<Transaction[]> {
-  const range = `${sheetName}!A2:N`
+  const range = `${sheetName}!A2:P`
   const res = await fetch(
     `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
     {
@@ -603,6 +609,8 @@ export async function fetchTransactionsFromSheet(
         createdAt: hasNineOrMoreCols ? row[8] || '' : row[7] || '',
         relatedId: row[9] || '',
         synced: true,
+        virtualAccountId: row[14]?.trim() || '',
+        toVirtualAccountId: row[15]?.trim() || '',
         currency: row[10]?.trim() || '',
         toCurrency: row[11]?.trim() || '',
         exchangeRate:
@@ -785,7 +793,7 @@ export async function syncRecurringToSheet(
 ): Promise<void> {
   await ensureSheetTabExists(accessToken, spreadsheetId, recurringSheetName)
 
-  const clearRange = `${recurringSheetName}!A:K`
+  const clearRange = `${recurringSheetName}!A:M`
   await parseGoogleResponse(
     await fetch(
       `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(clearRange)}:clear`,
@@ -812,10 +820,12 @@ export async function syncRecurringToSheet(
       rule.lastPostedMonth || '',
       rule.isActive ? 'TRUE' : 'FALSE',
       rule.txType === 'transfer' ? rule.exchangeRate ?? 1 : '',
+      rule.virtualAccountId || '',
+      rule.txType === 'transfer' ? rule.toVirtualAccountId || '' : '',
     ]),
   ]
 
-  const range = `${recurringSheetName}!A1:K${rows.length}`
+  const range = `${recurringSheetName}!A1:M${rows.length}`
   await parseGoogleResponse(
     await fetch(
       `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
@@ -842,7 +852,7 @@ export async function fetchRecurringFromSheet(
 ): Promise<RecurringRule[]> {
   await ensureSheetTabExists(accessToken, spreadsheetId, recurringSheetName)
   await writeHeaderRow(accessToken, spreadsheetId, recurringSheetName, RECURRING_HEADERS)
-  const range = `${recurringSheetName}!A2:K`
+  const range = `${recurringSheetName}!A2:M`
   const res = await fetch(
     `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
     {
@@ -885,6 +895,8 @@ export async function fetchRecurringFromSheet(
         isActive: String(row[9] ?? 'TRUE').toUpperCase() !== 'FALSE',
         exchangeRate:
           row[10] !== undefined && Number(row[10]) > 0 ? Number(row[10]) : undefined,
+        virtualAccountId: row[11]?.trim() || '',
+        toVirtualAccountId: row[12]?.trim() || '',
       }
     })
 }

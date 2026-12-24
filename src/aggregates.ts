@@ -50,22 +50,40 @@ export function computeAggregates(
 ): Aggregates {
   const accountsById = new Map(accounts.map((a) => [a.id, a]))
   const accountBalances = new Map<string, number>()
-  for (const acc of accounts) accountBalances.set(acc.id, acc.initialBalance)
+  for (const acc of accounts) accountBalances.set(acc.id, acc.parentId ? 0 : acc.initialBalance)
 
   const categoryMap = new Map<string, CategoryTotal>()
 
   for (const tx of transactions) {
     if (tx.type === 'transfer') {
       accountBalances.set(tx.accountId, (accountBalances.get(tx.accountId) ?? 0) - tx.amount)
+      if (tx.virtualAccountId) {
+        accountBalances.set(
+          tx.virtualAccountId,
+          (accountBalances.get(tx.virtualAccountId) ?? 0) - tx.amount,
+        )
+      }
       if (tx.toAccountId) {
         accountBalances.set(
           tx.toAccountId,
           (accountBalances.get(tx.toAccountId) ?? 0) + txToAmount(tx),
         )
       }
+      if (tx.toVirtualAccountId) {
+        accountBalances.set(
+          tx.toVirtualAccountId,
+          (accountBalances.get(tx.toVirtualAccountId) ?? 0) + txToAmount(tx),
+        )
+      }
     } else {
-      const prev = accountBalances.get(tx.accountId) ?? 0
-      accountBalances.set(tx.accountId, tx.type === 'income' ? prev + tx.amount : prev - tx.amount)
+      const delta = tx.type === 'income' ? tx.amount : -tx.amount
+      accountBalances.set(tx.accountId, (accountBalances.get(tx.accountId) ?? 0) + delta)
+      if (tx.virtualAccountId) {
+        accountBalances.set(
+          tx.virtualAccountId,
+          (accountBalances.get(tx.virtualAccountId) ?? 0) + delta,
+        )
+      }
       const currency = txCurrency(tx, accountsById)
       const key = `${tx.type}::${tx.category}::${currency}`
       const entry = categoryMap.get(key)
@@ -86,7 +104,7 @@ export function computeAggregates(
 
   const currencyMap = new Map<string, CurrencySummary>()
   for (const acc of accounts) {
-    if (acc.isArchived) continue
+    if (acc.isArchived || acc.parentId) continue // 淨資產只算實體帳戶，虛擬帳戶是分配檢視
     const currency = acc.currency || 'TWD'
     let entry = currencyMap.get(currency)
     if (!entry) {

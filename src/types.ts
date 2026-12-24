@@ -5,6 +5,7 @@ export type AccountType = 'asset' | 'liability'
 export interface Account {
   id: string
   name: string
+  /** 空 = 實體帳戶；有值 = 虛擬帳戶，依附於該實體帳戶 */
   parentId?: string
   type: AccountType
   initialBalance: number
@@ -20,8 +21,14 @@ export interface Transaction {
   category: string
   /** 支出/收入金額，或轉帳的「轉出」金額（以 currency 計） */
   amount: number
+  /** 實體帳戶 ID（必填） */
   accountId: string
+  /** 虛擬帳戶 ID，空字串 = 無 */
+  virtualAccountId?: string
+  /** 轉帳的轉入實體帳戶 ID */
   toAccountId?: string
+  /** 轉帳的轉入虛擬帳戶 ID，空字串 = 無 */
+  toVirtualAccountId?: string
   note: string
   createdAt: string
   relatedId?: string
@@ -60,7 +67,9 @@ export interface RecurringRule {
   category: string
   amount: number
   accountId: string
+  virtualAccountId?: string
   toAccountId?: string
+  toVirtualAccountId?: string
   dayOfMonth: number | null
   note: string
   lastPostedMonth: string
