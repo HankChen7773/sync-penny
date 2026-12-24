@@ -31,6 +31,9 @@ function doPost(e) {
       props.setProperty('INVOICE_MCP_KEY', String(body.key).trim());
       return jsonOut({ ok: true, message: '金鑰已更新' });
     }
+    if (body.action === 'debug') {
+      return jsonOut({ ok: true, debug: debugSync() });
+    }
     var result = syncCloudInvoices();
     return jsonOut({ ok: true, added: result.added, total: result.total, removed: result.removed });
   } catch (err) {
@@ -287,4 +290,27 @@ function normalizeInvoice(raw, period) {
     prizeStatus: String(pick(prize, ['status', 'result']) || pick(raw, ['prize_status', 'winning_status', '中獎狀態']) || ''),
     prizeAmount: Number(pick(prize, ['amount', 'prize_amount']) || pick(raw, ['prize_amount', 'winning_amount', '中獎金額'])) || 0,
   };
+}
+
+
+/** 除錯：在 Apps Script 編輯器選 debugSync 按執行，看執行紀錄輸出 */
+function debugSync() {
+  var key = PropertiesService.getScriptProperties().getProperty('INVOICE_MCP_KEY');
+  if (!key) throw new Error('尚未設定 INVOICE_MCP_KEY');
+  var now = new Date();
+  var rocYear = now.getFullYear() - 1911;
+  var period = String(rocYear) + ('0' + Math.ceil((now.getMonth() + 1) / 2) * 2).slice(-2);
+  var session = mcpInitialize(key);
+  var data = mcpCallTool(key, session, 'list_invoices', { period: period, page: 1 });
+  var invoices = extractInvoices(data);
+  var info = {
+    period: period,
+    topLevelKeys: data && typeof data === 'object' ? Object.keys(data) : typeof data,
+    invoiceCount: invoices.length,
+    firstInvoiceKeys: invoices.length ? Object.keys(invoices[0]) : [],
+    firstInvoiceSample: invoices.length ? JSON.stringify(invoices[0]).slice(0, 800) : '',
+    paging: data && data.paging ? data.paging : null,
+  };
+  Logger.log(JSON.stringify(info, null, 2));
+  return info;
 }
