@@ -155,6 +155,48 @@ function getScheduledDateForMonth(monthStr: string, dayOfMonth: number): string 
   return `${year}-${String(month).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`
 }
 
+const iconProps = {
+  width: 16,
+  height: 16,
+  viewBox: '0 0 24 24',
+  fill: 'none',
+  stroke: 'currentColor',
+  strokeWidth: 2,
+  strokeLinecap: 'round',
+  strokeLinejoin: 'round',
+  'aria-hidden': true,
+} as const
+const PlusIcon = () => (
+  <svg {...iconProps}>
+    <path d="M12 5v14M5 12h14" />
+  </svg>
+)
+const CopyIcon = () => (
+  <svg {...iconProps}>
+    <rect x="9" y="9" width="12" height="12" rx="2" />
+    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+  </svg>
+)
+const TrashIcon = () => (
+  <svg {...iconProps}>
+    <path d="M3 6h18" />
+    <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
+    <path d="M10 11v6M14 11v6" />
+  </svg>
+)
+const PauseIcon = () => (
+  <svg {...iconProps}>
+    <rect x="6" y="4" width="4" height="16" rx="1" />
+    <rect x="14" y="4" width="4" height="16" rx="1" />
+  </svg>
+)
+const PlayIcon = () => (
+  <svg {...iconProps}>
+    <path d="M6 4l14 8-14 8Z" />
+  </svg>
+)
+
 function App() {
   const [tab, setTab] = useState<Tab>('list')
   const [transactions, setTransactions] = useState<Transaction[]>(() => loadTransactions())
@@ -1461,6 +1503,21 @@ function App() {
     }
   }
 
+  const openEditRecurringRule = (rule: RecurringRule) => {
+    setEditingRecurringId(rule.id)
+    setRecTxType(rule.txType)
+    setRecCategory(rule.category)
+    setRecAmount(String(rule.amount))
+    setRecAccountId(rule.accountId)
+    setRecToAccountId(rule.toAccountId || activeAccounts[0]?.id || '')
+    setRecExchangeRate(
+      String(rule.exchangeRate && rule.exchangeRate > 0 ? rule.exchangeRate : 1),
+    )
+    setRecDayOfMonth(rule.dayOfMonth ? String(rule.dayOfMonth) : '')
+    setRecNote(rule.note || '')
+    setShowAddRecurringForm(true)
+  }
+
   const handleDeleteRecurringRule = async (ruleId: string) => {
     const nextRules = recurringRules.filter((r) => r.id !== ruleId)
     updateRecurringRules(nextRules)
@@ -1482,6 +1539,8 @@ function App() {
         }
       }
     }
+    resetRecurringForm()
+    setShowAddRecurringForm(false)
     showNotice({ kind: 'info', text: '已刪除固定收支規則' })
   }
 
@@ -2333,30 +2392,6 @@ function App() {
                             {tx.type === 'expense' ? '-' : tx.type === 'income' ? '+' : '⇄ '}
                             {formatMoney(tx.amount, txCurrency(tx, accountsById))}
                           </span>
-                          <div style={{ display: 'flex', gap: '4px' }}>
-                            <button
-                              type="button"
-                              className="btn btn-outline btn-sm tx-copy-btn"
-                              title="複製此筆快速記帳"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                handleCopyTransaction(tx)
-                              }}
-                            >
-                              複製
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-danger btn-sm tx-copy-btn"
-                              title="刪除此筆"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                handleDeleteTransaction(tx)
-                              }}
-                            >
-                              刪除
-                            </button>
-                          </div>
                         </div>
                       </div>
                     )
@@ -2370,34 +2405,51 @@ function App() {
 
       {tab === 'accounts' && (
         <>
-          <section className="hero-card hero-card-compact">
+          <div className="hero-carousel" aria-label="各幣別淨資產，左右滑動切換">
             {aggregates.byCurrency.length === 0 ? (
-              <div className="hero-label">淨資產 $0</div>
+              <section className="hero-card hero-card-compact hero-slide">
+                <div className="hero-label">淨資產 $0</div>
+              </section>
             ) : (
               aggregates.byCurrency.map((c) => (
-                <div key={c.currency} className="hero-split">
-                  <div className="hero-split-main">
-                    <div className="hero-label">
-                      淨資產{aggregates.byCurrency.length > 1 ? `（${c.currency}）` : ''}
+                <section key={c.currency} className="hero-card hero-card-compact hero-slide">
+                  <div className="hero-split">
+                    <div className="hero-split-main">
+                      <div className="hero-label">
+                        淨資產（{c.currency}
+                        {CURRENCY_COUNTRY_LABELS[c.currency]
+                          ? ` · ${CURRENCY_COUNTRY_LABELS[c.currency]}`
+                          : ''}
+                        ）
+                      </div>
+                      <div className="hero-amount">{formatMoney(c.netWorth, c.currency)}</div>
                     </div>
-                    <div className="hero-amount">{formatMoney(c.netWorth, c.currency)}</div>
+                    <div className="hero-split-side">
+                      <div className="hero-stat-row">
+                        <span className="hero-stat-label">資產</span>
+                        <span className="hero-stat-val income">
+                          {formatMoney(c.assets, c.currency)}
+                        </span>
+                      </div>
+                      <div className="hero-stat-row">
+                        <span className="hero-stat-label">負債</span>
+                        <span className="hero-stat-val expense">
+                          {formatMoney(c.liabilities, c.currency)}
+                        </span>
+                      </div>
+                    </div>
                   </div>
-                  <div className="hero-split-side">
-                    <div className="hero-stat-row">
-                      <span className="hero-stat-label">資產</span>
-                      <span className="hero-stat-val income">{formatMoney(c.assets, c.currency)}</span>
-                    </div>
-                    <div className="hero-stat-row">
-                      <span className="hero-stat-label">負債</span>
-                      <span className="hero-stat-val expense">
-                        {formatMoney(c.liabilities, c.currency)}
-                      </span>
-                    </div>
-                  </div>
-                </div>
+                </section>
               ))
             )}
-          </section>
+          </div>
+          {aggregates.byCurrency.length > 1 && (
+            <div className="hero-dots" aria-hidden="true">
+              {aggregates.byCurrency.map((c) => (
+                <span key={c.currency} className="hero-dot" title={c.currency} />
+              ))}
+            </div>
+          )}
 
           <section className="card">
             <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
@@ -2419,14 +2471,16 @@ function App() {
               </div>
               <button
                 type="button"
-                className="btn btn-primary btn-sm"
+                className="icon-btn icon-btn-primary"
+                title="新增帳戶"
+                aria-label="新增帳戶"
                 onClick={() => {
                   resetAddAccountForm()
                   setAccType(accViewType)
                   setShowAddAccountModal(true)
                 }}
               >
-                +帳戶
+                <PlusIcon />
               </button>
             </div>
 
@@ -2552,128 +2606,116 @@ function App() {
                 收入
               </button>
             </div>
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => {
-                resetAddCategoryForm('')
-                setShowAddCategoryModal(true)
-              }}
-            >
-              +母分類
-            </button>
           </div>
-          <p className="helper">
-            母分類只負責匯集同一領域的子分類，本身不能被選擇記帳；切換母分類 tab 查看底下的子分類。
-          </p>
           {(() => {
             const groups = groupCategoriesByParent(categoriesList, catManageType, true)
             const motherGroups = groups.filter((g) => g.parent)
             const orphanGroup = groups.find((g) => !g.parent)
-            if (motherGroups.length === 0 && !orphanGroup) {
-              return <p className="helper">目前還沒有分類，先建立一個母分類，再在底下建立子分類。</p>
-            }
             const activeGroup =
               catTabParentId === '__orphan__' && orphanGroup
                 ? orphanGroup
                 : motherGroups.find((g) => g.parent!.id === catTabParentId) ||
                   motherGroups[0] ||
-                  orphanGroup!
-            const activeParent = activeGroup.parent
+                  orphanGroup
+            const activeParent = activeGroup?.parent
+            const openCategoryDetail = (catId: string) => {
+              setEditingCatId(null)
+              setCatDetailPeriodMode('month')
+              setCatDetailPeriodValue(todayLabelDate.slice(0, 7))
+              setDetailCategoryId(catId)
+            }
             return (
-              <>
-                <div className="cat-parent-tabs" role="tablist" aria-label="母分類">
-                  {motherGroups.map((g) => (
-                    <button
-                      key={g.parent!.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={activeParent?.id === g.parent!.id}
-                      className={`cat-parent-tab ${activeParent?.id === g.parent!.id ? 'active' : ''} ${g.parent!.isArchived ? 'archived' : ''}`}
-                      onClick={() => setCatTabParentId(g.parent!.id)}
-                    >
-                      {g.parent!.name}
-                      {g.parent!.isArchived ? ' (封存)' : ''}
-                    </button>
-                  ))}
-                  {orphanGroup && (
+              <div className="cat-split">
+                <div className="cat-column">
+                  <div className="cat-column-header">
+                    <span>分類</span>
                     <button
                       type="button"
-                      role="tab"
-                      aria-selected={!activeParent}
-                      className={`cat-parent-tab ${!activeParent ? 'active' : ''}`}
-                      onClick={() => setCatTabParentId('__orphan__')}
+                      className="icon-btn icon-btn-primary"
+                      title="新增分類"
+                      aria-label="新增分類"
+                      onClick={() => {
+                        resetAddCategoryForm('')
+                        setShowAddCategoryModal(true)
+                      }}
                     >
-                      未分組
+                      <PlusIcon />
                     </button>
-                  )}
-                </div>
-                <div
-                  style={{
-                    display: 'flex',
-                    gap: '6px',
-                    alignItems: 'center',
-                    flexWrap: 'wrap',
-                    margin: '8px 0',
-                  }}
-                >
-                  <span style={{ fontWeight: 700 }}>
-                    {activeParent ? activeParent.name : '未分組'}
-                  </span>
-                  {activeParent && (
-                    <>
+                  </div>
+                  <div className="cat-column-list">
+                    {motherGroups.map((g) => (
                       <button
+                        key={g.parent!.id}
                         type="button"
-                        className="btn btn-outline btn-sm"
+                        className={`cat-row ${activeParent?.id === g.parent!.id ? 'active' : ''} ${g.parent!.isArchived ? 'archived' : ''}`}
+                        title={
+                          activeParent?.id === g.parent!.id
+                            ? '再點一次開啟明細'
+                            : '點擊查看細項，再點一次開啟明細'
+                        }
                         onClick={() => {
-                          setEditingCatId(null)
-                          setCatDetailPeriodMode('month')
-                          setCatDetailPeriodValue(todayLabelDate.slice(0, 7))
-                          setDetailCategoryId(activeParent.id)
+                          if (activeParent?.id === g.parent!.id) {
+                            openCategoryDetail(g.parent!.id)
+                          } else {
+                            setCatTabParentId(g.parent!.id)
+                          }
                         }}
                       >
-                        母分類明細
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        onClick={() => {
-                          resetAddCategoryForm(activeParent.id)
-                          setShowAddCategoryModal(true)
-                        }}
-                      >
-                        +子分類
-                      </button>
-                    </>
-                  )}
-                </div>
-                {activeGroup.children.length === 0 ? (
-                  <p className="helper">
-                    這個母分類底下還沒有子分類，點「+子分類」建立後才能用來記帳。
-                  </p>
-                ) : (
-                  <div className="cat-tile-grid">
-                    {activeGroup.children.map((cat) => (
-                      <button
-                        key={cat.id}
-                        type="button"
-                        className={`cat-tile ${cat.isArchived ? 'archived' : ''}`}
-                        onClick={() => {
-                          setEditingCatId(null)
-                          setCatDetailPeriodMode('month')
-                          setCatDetailPeriodValue(todayLabelDate.slice(0, 7))
-                          setDetailCategoryId(cat.id)
-                        }}
-                      >
-                        <span className="cat-tile-name">
-                          {cat.name}
-                          {cat.isArchived ? ' (封存)' : ''}
-                        </span>
+                        {g.parent!.name}
+                        {g.parent!.isArchived ? ' (封存)' : ''}
                       </button>
                     ))}
+                    {orphanGroup && (
+                      <button
+                        type="button"
+                        className={`cat-row ${!activeParent ? 'active' : ''}`}
+                        onClick={() => setCatTabParentId('__orphan__')}
+                      >
+                        未分組
+                      </button>
+                    )}
+                    {motherGroups.length === 0 && !orphanGroup && (
+                      <p className="helper">尚無分類，點表頭 + 新增。</p>
+                    )}
                   </div>
-                )}
-              </>
+                </div>
+                <div className="cat-column">
+                  <div className="cat-column-header">
+                    <span>細項</span>
+                    <button
+                      type="button"
+                      className="icon-btn icon-btn-primary"
+                      title="新增細項"
+                      aria-label="新增細項"
+                      disabled={!activeParent}
+                      onClick={() => {
+                        if (!activeParent) return
+                        resetAddCategoryForm(activeParent.id)
+                        setShowAddCategoryModal(true)
+                      }}
+                    >
+                      <PlusIcon />
+                    </button>
+                  </div>
+                  <div className="cat-column-list">
+                    {!activeGroup || activeGroup.children.length === 0 ? (
+                      <p className="helper">尚無細項，點表頭 + 新增。</p>
+                    ) : (
+                      activeGroup.children.map((cat) => (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          className={`cat-row ${cat.isArchived ? 'archived' : ''}`}
+                          onClick={() => openCategoryDetail(cat.id)}
+                        >
+                          {cat.name}
+                          {cat.isArchived ? ' (封存)' : ''}
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
             )
           })()}
         </section>
@@ -2973,12 +3015,10 @@ function App() {
                   type="button"
                   className="sheet-close-btn"
                   aria-label="關閉"
-                  onClick={() =>
-                    confirmDiscardAndClose('帳戶明細', () => {
-                      setDetailAccountId('')
-                      setEditingAccId(null)
-                    })
-                  }
+                  onClick={() => {
+                    setDetailAccountId('')
+                    setEditingAccId(null)
+                  }}
                 >
                   ✕
                 </button>
@@ -3240,12 +3280,10 @@ function App() {
                   type="button"
                   className="sheet-close-btn"
                   aria-label="關閉"
-                  onClick={() =>
-                    confirmDiscardAndClose('分類明細', () => {
-                      setDetailCategoryId('')
-                      setEditingCatId(null)
-                    })
-                  }
+                  onClick={() => {
+                    setDetailCategoryId('')
+                    setEditingCatId(null)
+                  }}
                 >
                   ✕
                 </button>
@@ -3407,16 +3445,38 @@ function App() {
           <form className="sheet-modal" onSubmit={handleSaveEditedTransaction}>
             <div className="sheet-header">
               <h2 className="card-title">編輯{TX_TYPE_LABELS[editingTx.type]}紀錄</h2>
-              <button
-                type="button"
-                className="sheet-close-btn"
-                aria-label="關閉"
-                onClick={() =>
-                  confirmDiscardAndClose('編輯紀錄', () => setEditingTx(null))
-                }
-              >
-                ✕
-              </button>
+              <div className="sheet-header-actions">
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title="複製此筆快速記帳"
+                  aria-label="複製此筆快速記帳"
+                  disabled={busy}
+                  onClick={() => handleCopyTransaction(editingTx)}
+                >
+                  <CopyIcon />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn icon-btn-danger"
+                  title="刪除此筆"
+                  aria-label="刪除此筆"
+                  disabled={busy}
+                  onClick={() => handleDeleteTransaction(editingTx)}
+                >
+                  <TrashIcon />
+                </button>
+                <button
+                  type="button"
+                  className="sheet-close-btn"
+                  aria-label="關閉"
+                  onClick={() =>
+                    confirmDiscardAndClose('編輯紀錄', () => setEditingTx(null))
+                  }
+                >
+                  ✕
+                </button>
+              </div>
             </div>
             <div className="row-2">
               <div className="field">
@@ -3552,24 +3612,6 @@ function App() {
             <div className="row-2">
               <button
                 type="button"
-                className="btn btn-outline"
-                disabled={busy}
-                onClick={() => handleCopyTransaction(editingTx)}
-              >
-                複製此筆快速記帳
-              </button>
-              <button
-                type="button"
-                className="btn btn-danger"
-                disabled={busy}
-                onClick={() => handleDeleteTransaction(editingTx)}
-              >
-                刪除此筆
-              </button>
-            </div>
-            <div className="row-2">
-              <button
-                type="button"
                 className="btn btn-secondary"
                 disabled={busy}
                 onClick={() =>
@@ -3597,10 +3639,9 @@ function App() {
             setShowAddTxModal(true)
           }}
         >
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M12 5v14M5 12h14" />
           </svg>
-          <span>記帳</span>
         </button>
       )}
 
@@ -4141,15 +4182,63 @@ function App() {
                 {!showAddRecurringForm && (
                   <button
                     type="button"
-                    className="btn btn-primary btn-sm"
+                    className="icon-btn icon-btn-primary"
+                    title="新增固定收支規則"
+                    aria-label="新增固定收支規則"
                     onClick={() => {
                       resetRecurringForm()
                       setShowAddRecurringForm(true)
                     }}
                   >
-                    + 新增
+                    <PlusIcon />
                   </button>
                 )}
+                {showAddRecurringForm &&
+                  editingRecurringId &&
+                  (() => {
+                    const editingRule = recurringRules.find((r) => r.id === editingRecurringId)
+                    if (!editingRule) return null
+                    return (
+                      <>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title={editingRule.isActive ? '暫停此規則' : '啟用此規則'}
+                          aria-label={editingRule.isActive ? '暫停此規則' : '啟用此規則'}
+                          disabled={busy}
+                          onClick={() =>
+                            askConfirm(
+                              editingRule.isActive ? '暫停固定收支規則？' : '啟用固定收支規則？',
+                              editingRule.isActive
+                                ? '暫停後將不再自動登錄，確定要暫停嗎？'
+                                : '確定要啟用這筆固定收支規則嗎？',
+                              editingRule.isActive ? '確定暫停' : '確定啟用',
+                              () => handleToggleRecurringRule(editingRule.id),
+                            )
+                          }
+                        >
+                          {editingRule.isActive ? <PauseIcon /> : <PlayIcon />}
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn icon-btn-danger"
+                          title="刪除此規則"
+                          aria-label="刪除此規則"
+                          disabled={busy}
+                          onClick={() =>
+                            askConfirm(
+                              '刪除固定收支規則？',
+                              `確定要刪除這筆${TX_TYPE_LABELS[editingRule.txType]}規則（${formatMoney(editingRule.amount, accountsById.get(editingRule.accountId)?.currency)}）嗎？刪除後無法復原。`,
+                              '確定刪除',
+                              () => void handleDeleteRecurringRule(editingRule.id),
+                            )
+                          }
+                        >
+                          <TrashIcon />
+                        </button>
+                      </>
+                    )
+                  })()}
                 <button
                   type="button"
                   className="sheet-close-btn"
@@ -4356,7 +4445,7 @@ function App() {
             )}
 
             {recurringRules.length === 0 ? (
-              <p className="helper">尚無固定收支規則，點擊右上角「+ 新增」建立第一筆每月排程。</p>
+              <p className="helper">尚無固定收支規則，點擊右上角 + 建立第一筆每月排程。</p>
             ) : (
               <div className="tx-list">
                 {recurringRules.map((rule) => {
@@ -4365,14 +4454,20 @@ function App() {
                       ? `${accountNameMap.get(rule.accountId) || rule.accountId} → ${accountNameMap.get(rule.toAccountId || '') || rule.toAccountId || ''}`
                       : accountNameMap.get(rule.accountId) || rule.accountId
                   return (
-                    <div key={rule.id} className="tx-item">
+                    <div
+                      key={rule.id}
+                      className="tx-item tx-item-clickable"
+                      onClick={() => openEditRecurringRule(rule)}
+                    >
                       <div className="tx-left">
                         <div className="tx-title">
+                          <span
+                            className={`status-dot ${rule.isActive ? 'on' : 'off'}`}
+                            title={rule.isActive ? '啟用中' : '已暫停'}
+                            aria-label={rule.isActive ? '啟用中' : '已暫停'}
+                          />
                           <span>{rule.txType === 'transfer' ? '轉帳' : rule.category}</span>
                           <span className="tx-account-tag">({accountLabel})</span>
-                          <span className={`badge ${rule.isActive ? 'synced' : 'pending'}`}>
-                            {rule.isActive ? '啟用中' : '已暫停'}
-                          </span>
                         </div>
                         <div className="tx-meta">
                           {rule.txType === 'transfer'
@@ -4397,57 +4492,9 @@ function App() {
                             className="btn btn-primary btn-sm"
                             style={{ padding: '4px 8px', fontSize: '0.72rem' }}
                             disabled={busy}
-                            onClick={() => void handleTriggerRecurringRule(rule)}
+                            onClick={(e) => { e.stopPropagation(); void handleTriggerRecurringRule(rule) }}
                           >
                             立即記帳
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-outline btn-sm"
-                            style={{ padding: '4px 8px', fontSize: '0.72rem' }}
-                            onClick={() => {
-                              setEditingRecurringId(rule.id)
-                              setRecTxType(rule.txType)
-                              setRecCategory(rule.category)
-                              setRecAmount(String(rule.amount))
-                              setRecAccountId(rule.accountId)
-                              setRecToAccountId(rule.toAccountId || activeAccounts[0]?.id || '')
-                              setRecExchangeRate(
-                                String(
-                                  rule.exchangeRate && rule.exchangeRate > 0
-                                    ? rule.exchangeRate
-                                    : 1,
-                                ),
-                              )
-                              setRecDayOfMonth(rule.dayOfMonth ? String(rule.dayOfMonth) : '')
-                              setRecNote(rule.note || '')
-                              setShowAddRecurringForm(true)
-                            }}
-                          >
-                            編輯
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-outline btn-sm"
-                            style={{ padding: '4px 8px', fontSize: '0.72rem' }}
-                            onClick={() => handleToggleRecurringRule(rule.id)}
-                          >
-                            {rule.isActive ? '暫停' : '啟用'}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-danger btn-sm"
-                            style={{ padding: '4px 8px', fontSize: '0.72rem' }}
-                            onClick={() =>
-                              askConfirm(
-                                '刪除固定收支規則？',
-                                `確定要刪除這筆${TX_TYPE_LABELS[rule.txType]}規則（${formatMoney(rule.amount, accountsById.get(rule.accountId)?.currency)}）嗎？刪除後無法復原。`,
-                                '確定刪除',
-                                () => void handleDeleteRecurringRule(rule.id),
-                              )
-                            }
-                          >
-                            刪除
                           </button>
                         </div>
                       </div>
