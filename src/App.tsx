@@ -4533,38 +4533,6 @@ function App() {
               >
                 立即同步發票
               </button>
-              <button
-                type="button"
-                className="btn btn-outline btn-sm"
-                disabled={busy || !config.invoiceScriptUrl}
-                onClick={async () => {
-                  setBusy(true)
-                  try {
-                    const res = await fetch(config.invoiceScriptUrl.trim(), {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                      body: JSON.stringify({ token: config.invoiceTriggerToken.trim(), action: 'debug' }),
-                      redirect: 'follow',
-                    })
-                    const data = (await res.json().catch(() => null)) as {
-                      ok?: boolean
-                      error?: string
-                      debug?: { period?: string; invoiceCount?: number; topLevelKeys?: string[]; firstInvoiceKeys?: string[] }
-                    } | null
-                    if (!data?.ok || !data.debug) throw new Error(data?.error || 'Apps Script 無回應（請確認已部署新版本）')
-                    showNotice({
-                      kind: 'info',
-                      text: `除錯：期別 ${data.debug.period}，發票 ${data.debug.invoiceCount} 筆，頂層欄位 [${(data.debug.topLevelKeys || []).join(', ')}]，發票欄位 [${(data.debug.firstInvoiceKeys || []).join(', ')}]`,
-                    })
-                  } catch (err) {
-                    showNotice({ kind: 'error', text: err instanceof Error ? err.message : '除錯失敗' })
-                  } finally {
-                    setBusy(false)
-                  }
-                }}
-              >
-                同步除錯
-              </button>
             </div>
             <div className="field" style={{ marginTop: '12px' }}>
               <label htmlFor="invoice-key">更新發票金鑰（換發時貼上新的 inv_ 金鑰，送至 Apps Script 儲存）</label>
