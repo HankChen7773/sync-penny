@@ -82,38 +82,45 @@ export function computeAggregates(
     }
   }
 
+  // 負債帳戶餘額以正數記錄欠款：資產轉入 = 還款，欠款扣抵；
+  // 負債支出（刷卡）欠款增加、收入/還款欠款減少，方向與資產帳戶相反。
+  const signOf = (accountId: string) =>
+    accountsById.get(accountId)?.type === 'liability' ? -1 : 1
+
   for (const tx of transactions) {
     if (tx.type === 'transfer') {
-      addPair(tx.accountId, tx.virtualAccountId || '', -tx.amount, txCurrency(tx, accountsById))
+      const fromDelta = -tx.amount * signOf(tx.accountId)
+      const toDelta = txToAmount(tx) * signOf(tx.toAccountId || '')
+      addPair(tx.accountId, tx.virtualAccountId || '', fromDelta, txCurrency(tx, accountsById))
       if (tx.toAccountId) {
         addPair(
           tx.toAccountId,
           tx.toVirtualAccountId || '',
-          txToAmount(tx),
+          toDelta,
           tx.toCurrency || accountsById.get(tx.toAccountId)?.currency || 'TWD',
         )
       }
-      accountBalances.set(tx.accountId, (accountBalances.get(tx.accountId) ?? 0) - tx.amount)
+      accountBalances.set(tx.accountId, (accountBalances.get(tx.accountId) ?? 0) + fromDelta)
       if (tx.virtualAccountId) {
         accountBalances.set(
           tx.virtualAccountId,
-          (accountBalances.get(tx.virtualAccountId) ?? 0) - tx.amount,
+          (accountBalances.get(tx.virtualAccountId) ?? 0) + fromDelta,
         )
       }
       if (tx.toAccountId) {
         accountBalances.set(
           tx.toAccountId,
-          (accountBalances.get(tx.toAccountId) ?? 0) + txToAmount(tx),
+          (accountBalances.get(tx.toAccountId) ?? 0) + toDelta,
         )
       }
       if (tx.toVirtualAccountId) {
         accountBalances.set(
           tx.toVirtualAccountId,
-          (accountBalances.get(tx.toVirtualAccountId) ?? 0) + txToAmount(tx),
+          (accountBalances.get(tx.toVirtualAccountId) ?? 0) + toDelta,
         )
       }
     } else {
-      const delta = tx.type === 'income' ? tx.amount : -tx.amount
+      const delta = (tx.type === 'income' ? tx.amount : -tx.amount) * signOf(tx.accountId)
       addPair(tx.accountId, tx.virtualAccountId || '', delta, txCurrency(tx, accountsById))
       accountBalances.set(tx.accountId, (accountBalances.get(tx.accountId) ?? 0) + delta)
       if (tx.virtualAccountId) {
