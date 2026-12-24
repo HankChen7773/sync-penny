@@ -1398,6 +1398,25 @@ function App() {
     }
   }
 
+
+  /** 強制更新：檢查 Service Worker 新版、清快取後重新載入（本機資料不動） */
+  const handleForceRefresh = async () => {
+    showNotice({ kind: 'info', text: '檢查更新中…' })
+    try {
+      if ('serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.getRegistration()
+        await reg?.update()
+      }
+      if ('caches' in window) {
+        const keys = await caches.keys()
+        await Promise.all(keys.map((k) => caches.delete(k)))
+      }
+    } catch {
+      // 清快取失敗仍重新載入
+    }
+    window.location.reload()
+  }
+
   const handleSaveInvoiceSettings = () => {
     updateConfig({
       ...config,
@@ -4579,6 +4598,33 @@ function App() {
                 }}
               >
                 管理
+              </button>
+            </div>
+          </section>
+
+          <section className="card">
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '8px',
+              }}
+            >
+              <div>
+                <h2 className="card-title" style={{ marginBottom: 0 }}>
+                  服務更新
+                </h2>
+                <p className="helper" style={{ marginTop: '4px' }}>
+                  強制檢查新版並重新載入，帳本與本機資料不受影響。
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => void handleForceRefresh()}
+              >
+                重新整理
               </button>
             </div>
           </section>
