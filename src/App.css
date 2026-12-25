@@ -1335,3 +1335,19 @@ textarea.note-textarea {
   background: rgba(148, 163, 184, 0.12);
   white-space: nowrap;
 }
+
+.drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  font-size: 1.1rem;
+  color: #94a3b8;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.drag-handle:active { cursor: grabbing; color: #e2e8f0; }

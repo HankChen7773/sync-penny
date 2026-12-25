@@ -338,6 +338,7 @@ function App() {
   const [accViewType, setAccViewType] = useState<AccountType>('asset')
   const [accOrderMode, setAccOrderMode] = useState(false)
   const [catOrderMode, setCatOrderMode] = useState(false)
+  const dragRef = useRef<{ kind: 'account' | 'category'; id: string; startY: number; rowHeight: number; moved: boolean } | null>(null)
   const [accKind, setAccKind] = useState<'physical' | 'virtual'>('physical')
   const [accName, setAccName] = useState('')
   const [accParentId, setAccParentId] = useState('')
@@ -2307,91 +2308,121 @@ function App() {
         (a.sortOrder ?? Number.MAX_SAFE_INTEGER) - (b.sortOrder ?? Number.MAX_SAFE_INTEGER),
     )
 
-  const handleMoveAccount = async (acc: Account, direction: -1 | 1) => {
+  const reorderAccountsLocal = (acc: Account, targetIdx: number) => {
     const group = sortAccountsForDisplay(
       accounts.filter((a) => a.kind === acc.kind && a.type === acc.type),
     )
     const idx = group.findIndex((a) => a.id === acc.id)
-    const swapIdx = idx + direction
-    if (idx < 0 || swapIdx < 0 || swapIdx >= group.length) return
+    if (idx < 0 || targetIdx === idx || targetIdx < 0 || targetIdx >= group.length) return
     const reordered = [...group]
-    ;[reordered[idx], reordered[swapIdx]] = [reordered[swapIdx], reordered[idx]]
+    const [moved] = reordered.splice(idx, 1)
+    reordered.splice(targetIdx, 0, moved)
     const orderById = new Map(reordered.map((a, i) => [a.id, i]))
-    const nextAccounts = accounts.map((a) =>
-      orderById.has(a.id) ? { ...a, sortOrder: orderById.get(a.id) } : a,
+    updateAccounts(
+      accounts.map((a) => (orderById.has(a.id) ? { ...a, sortOrder: orderById.get(a.id) } : a)),
     )
-    updateAccounts(nextAccounts)
-    await pushAccountsIfConnected(nextAccounts, `已調整帳戶「${acc.name}」順序`)
   }
 
-  const renderOrderButtons = (acc: Account) =>
-    accOrderMode ? (
-      <span style={{ display: 'inline-flex', gap: '4px' }} onClick={(e) => e.stopPropagation()}>
-        <button
-          type="button"
-          className="icon-btn"
-          title="上移"
-          aria-label={`上移 ${acc.name}`}
-          onClick={() => void handleMoveAccount(acc, -1)}
-        >
-          ↑
-        </button>
-        <button
-          type="button"
-          className="icon-btn"
-          title="下移"
-          aria-label={`下移 ${acc.name}`}
-          onClick={() => void handleMoveAccount(acc, 1)}
-        >
-          ↓
-        </button>
-      </span>
-    ) : null
-
-  const handleMoveCategory = async (cat: CategoryItem, direction: -1 | 1) => {
+  const reorderCategoriesLocal = (cat: CategoryItem, targetIdx: number) => {
     const siblings = categoriesList
       .filter((c) => c.txType === cat.txType && (c.parentId || '') === (cat.parentId || ''))
       .sort((a, b) => a.sortOrder - b.sortOrder)
     const idx = siblings.findIndex((c) => c.id === cat.id)
-    const swapIdx = idx + direction
-    if (idx < 0 || swapIdx < 0 || swapIdx >= siblings.length) return
+    if (idx < 0 || targetIdx === idx || targetIdx < 0 || targetIdx >= siblings.length) return
     const reordered = [...siblings]
-    ;[reordered[idx], reordered[swapIdx]] = [reordered[swapIdx], reordered[idx]]
+    const [moved] = reordered.splice(idx, 1)
+    reordered.splice(targetIdx, 0, moved)
     const orderById = new Map(reordered.map((c, i) => [c.id, i + 1]))
-    const nextCategories = categoriesList.map((c) =>
-      orderById.has(c.id) ? { ...c, sortOrder: orderById.get(c.id)! } : c,
+    updateCategories(
+      categoriesList.map((c) =>
+        orderById.has(c.id) ? { ...c, sortOrder: orderById.get(c.id)! } : c,
+      ),
     )
-    updateCategories(nextCategories)
-    await pushCategoriesIfConnected(nextCategories, `已調整分類「${cat.name}」順序`)
   }
+
+  const dragHandleProps = (kind: 'account' | 'category', item: Account | CategoryItem) => ({
+    onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
+      e.stopPropagation()
+      e.preventDefault()
+      const row = (e.currentTarget as HTMLElement).closest(
+        '.account-group-main, .cat-row, .tx-item',
+      ) as HTMLElement | null
+      dragRef.current = {
+        kind,
+        id: item.id,
+        startY: e.clientY,
+        rowHeight: row?.offsetHeight || 48,
+        moved: false,
+      }
+      ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
+      const drag = dragRef.current
+      if (!drag || drag.id !== item.id) return
+      const steps = Math.round((e.clientY - drag.startY) / drag.rowHeight)
+      if (steps === 0) return
+      if (kind === 'account') {
+        const acc = item as Account
+        const group = sortAccountsForDisplay(
+          accounts.filter((a) => a.kind === acc.kind && a.type === acc.type),
+        )
+        const idx = group.findIndex((a) => a.id === acc.id)
+        const target = Math.max(0, Math.min(group.length - 1, idx + steps))
+        if (target !== idx) {
+          reorderAccountsLocal(acc, target)
+          drag.startY += (target - idx) * drag.rowHeight
+          drag.moved = true
+        }
+      } else {
+        const cat = item as CategoryItem
+        const siblings = categoriesList
+          .filter((c) => c.txType === cat.txType && (c.parentId || '') === (cat.parentId || ''))
+          .sort((a, b) => a.sortOrder - b.sortOrder)
+        const idx = siblings.findIndex((c) => c.id === cat.id)
+        const target = Math.max(0, Math.min(siblings.length - 1, idx + steps))
+        if (target !== idx) {
+          reorderCategoriesLocal(cat, target)
+          drag.startY += (target - idx) * drag.rowHeight
+          drag.moved = true
+        }
+      }
+    },
+    onPointerUp: (e: React.PointerEvent<HTMLElement>) => {
+      e.stopPropagation()
+      const drag = dragRef.current
+      dragRef.current = null
+      if (!drag?.moved) return
+      if (kind === 'account') {
+        void pushAccountsIfConnected(loadAccounts(), `已調整帳戶「${(item as Account).name}」順序`)
+      } else {
+        void pushCategoriesIfConnected(loadCategories(), `已調整分類「${(item as CategoryItem).name}」順序`)
+      }
+    },
+    onClick: (e: React.MouseEvent) => e.stopPropagation(),
+  })
+
+  const renderOrderButtons = (acc: Account) =>
+    accOrderMode ? (
+      <span
+        className="drag-handle"
+        title="按住拖拉排序"
+        aria-label={`拖拉排序 ${acc.name}`}
+        {...dragHandleProps('account', acc)}
+      >
+        ≡
+      </span>
+    ) : null
 
   const renderCategoryOrderButtons = (cat: CategoryItem) =>
     catOrderMode ? (
-      <span style={{ display: 'inline-flex', gap: '4px', marginLeft: 'auto' }}>
-        <span
-          role="button"
-          aria-label={`上移 ${cat.name}`}
-          title="上移"
-          className="icon-btn"
-          onClick={(e) => {
-            e.stopPropagation()
-            void handleMoveCategory(cat, -1)
-          }}
-        >
-          ↑
-        </span>
-        <span
-          role="button"
-          aria-label={`下移 ${cat.name}`}
-          title="下移"
-          className="icon-btn"
-          onClick={(e) => {
-            e.stopPropagation()
-            void handleMoveCategory(cat, 1)
-          }}
-        >
-          ↓
-        </span>
+      <span
+        className="drag-handle"
+        style={{ marginLeft: 'auto' }}
+        title="按住拖拉排序"
+        aria-label={`拖拉排序 ${cat.name}`}
+        {...dragHandleProps('category', cat)}
+      >
+        ≡
       </span>
     ) : null
 
