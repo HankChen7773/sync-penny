@@ -337,6 +337,7 @@ function App() {
   // Account edit & new account form state
   const [accViewType, setAccViewType] = useState<AccountType>('asset')
   const [accOrderMode, setAccOrderMode] = useState(false)
+  const [catOrderMode, setCatOrderMode] = useState(false)
   const [accKind, setAccKind] = useState<'physical' | 'virtual'>('physical')
   const [accName, setAccName] = useState('')
   const [accParentId, setAccParentId] = useState('')
@@ -2347,6 +2348,53 @@ function App() {
       </span>
     ) : null
 
+  const handleMoveCategory = async (cat: CategoryItem, direction: -1 | 1) => {
+    const siblings = categoriesList
+      .filter((c) => c.txType === cat.txType && (c.parentId || '') === (cat.parentId || ''))
+      .sort((a, b) => a.sortOrder - b.sortOrder)
+    const idx = siblings.findIndex((c) => c.id === cat.id)
+    const swapIdx = idx + direction
+    if (idx < 0 || swapIdx < 0 || swapIdx >= siblings.length) return
+    const reordered = [...siblings]
+    ;[reordered[idx], reordered[swapIdx]] = [reordered[swapIdx], reordered[idx]]
+    const orderById = new Map(reordered.map((c, i) => [c.id, i + 1]))
+    const nextCategories = categoriesList.map((c) =>
+      orderById.has(c.id) ? { ...c, sortOrder: orderById.get(c.id)! } : c,
+    )
+    updateCategories(nextCategories)
+    await pushCategoriesIfConnected(nextCategories, `已調整分類「${cat.name}」順序`)
+  }
+
+  const renderCategoryOrderButtons = (cat: CategoryItem) =>
+    catOrderMode ? (
+      <span style={{ display: 'inline-flex', gap: '4px', marginLeft: 'auto' }}>
+        <span
+          role="button"
+          aria-label={`上移 ${cat.name}`}
+          title="上移"
+          className="icon-btn"
+          onClick={(e) => {
+            e.stopPropagation()
+            void handleMoveCategory(cat, -1)
+          }}
+        >
+          ↑
+        </span>
+        <span
+          role="button"
+          aria-label={`下移 ${cat.name}`}
+          title="下移"
+          className="icon-btn"
+          onClick={(e) => {
+            e.stopPropagation()
+            void handleMoveCategory(cat, 1)
+          }}
+        >
+          ↓
+        </span>
+      </span>
+    ) : null
+
   const handleSaveRenameAccount = async (target: Account) => {
     const trimmed = editingAccName.trim()
     const trimmedNote = editingAccNote.trim()
@@ -3110,6 +3158,15 @@ function App() {
                 收入
               </button>
             </div>
+            <button
+              type="button"
+              className={`icon-btn${catOrderMode ? ' icon-btn-primary' : ''}`}
+              title={catOrderMode ? '完成排序' : '自訂分類順序'}
+              aria-label={catOrderMode ? '完成排序' : '自訂分類順序'}
+              onClick={() => setCatOrderMode((v) => !v)}
+            >
+              <SettingsIcon />
+            </button>
           </div>
           {(() => {
             const groups = groupCategoriesByParent(categoriesList, catManageType, true)
@@ -3165,8 +3222,13 @@ function App() {
                           }
                         }}
                       >
-                        {g.parent!.name}
-                        {g.parent!.isArchived ? ' (封存)' : ''}
+                        <span style={{ display: 'flex', alignItems: 'center', gap: '4px', width: '100%' }}>
+                          <span>
+                            {g.parent!.name}
+                            {g.parent!.isArchived ? ' (封存)' : ''}
+                          </span>
+                          {renderCategoryOrderButtons(g.parent!)}
+                        </span>
                       </button>
                     ))}
                     {orphanGroup && (
@@ -3212,8 +3274,13 @@ function App() {
                           className={`cat-row ${cat.isArchived ? 'archived' : ''}`}
                           onClick={() => openCategoryDetail(cat.id)}
                         >
-                          {cat.name}
-                          {cat.isArchived ? ' (封存)' : ''}
+                          <span style={{ display: 'flex', alignItems: 'center', gap: '4px', width: '100%' }}>
+                            <span>
+                              {cat.name}
+                              {cat.isArchived ? ' (封存)' : ''}
+                            </span>
+                            {renderCategoryOrderButtons(cat)}
+                          </span>
                         </button>
                       ))
                     )}
