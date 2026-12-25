@@ -3593,17 +3593,15 @@ function App() {
                     const allocated = recon?.allocatedTotal ?? actual
                     return (
                       <>
-                        <span>實際 <strong>{formatMoney(signedBalance(acc, actual), acc.currency)}</strong></span>
-                        <span className="detail-subtitle-sep">|</span>
-                        <span>分帳 <strong>{formatMoney(signedBalance(acc, allocated), acc.currency)}</strong></span>
-                        <span className="detail-subtitle-sep">|</span>
-                        <span>小計 <strong>{formatMoney(selectedAccountDetails.periodNet, acc.currency)}</strong></span>
+                        <span className="subtitle-badge">實際 <strong>{formatMoney(signedBalance(acc, actual), acc.currency)}</strong></span>
+                        <span className="subtitle-badge">分帳 <strong>{formatMoney(signedBalance(acc, allocated), acc.currency)}</strong></span>
+                        <span className="subtitle-badge">小計 <strong>{formatMoney(selectedAccountDetails.periodNet, acc.currency)}</strong></span>
                       </>
                     )
                   })()
                 : (
                   <>
-                    <span>
+                    <span className="subtitle-badge">
                       餘額{' '}
                       <strong>
                         {formatMoney(
@@ -3615,14 +3613,12 @@ function App() {
                         )}
                       </strong>
                     </span>
-                    <span className="detail-subtitle-sep">|</span>
-                    <span>小計 <strong>{formatMoney(selectedAccountDetails.periodNet, 'TWD')}</strong></span>
+                    <span className="subtitle-badge">小計 <strong>{formatMoney(selectedAccountDetails.periodNet, 'TWD')}</strong></span>
                   </>
                 )}
               {selectedAccountDetails.account.note && (
                 <>
-                  <span className="detail-subtitle-sep">|</span>
-                  <span>備註：{selectedAccountDetails.account.note}</span>
+                  <span className="subtitle-badge">備註：{selectedAccountDetails.account.note}</span>
                 </>
               )}
             </div>
@@ -3878,18 +3874,17 @@ function App() {
             </div>
 
             <div className="detail-subtitle">
-              <span>小計</span>
+              <span>小計:</span>
               {selectedCategoryDetails.totalsByCurrency.size === 0 ? (
-                <strong>$0</strong>
+                <span className="subtitle-badge"><strong>$0</strong></span>
               ) : (
-                Array.from(selectedCategoryDetails.totalsByCurrency.entries()).map(
-                  ([cur, amt], idx) => (
-                    <span key={cur} style={{ display: 'inline-flex', gap: '10px', alignItems: 'center' }}>
-                      {idx > 0 && <span className="detail-subtitle-sep">|</span>}
-                      <strong>{formatMoney(amt, cur)}</strong>
+                Array.from(selectedCategoryDetails.totalsByCurrency.entries())
+                  .sort(([a], [b]) => (a === 'TWD' ? -1 : b === 'TWD' ? 1 : a.localeCompare(b)))
+                  .map(([cur, amt]) => (
+                    <span key={cur} className="subtitle-badge">
+                      {cur} <strong>{formatMoney(amt, cur)}</strong>
                     </span>
-                  ),
-                )
+                  ))
               )}
             </div>
             <div className="detail-tx-scroll">
@@ -3910,11 +3905,12 @@ function App() {
                     <div key={currency} style={{ marginBottom: '12px' }}>
                       {selectedCategoryDetails.totalsByCurrency.size > 1 && (
                         <p className="helper" style={{ fontWeight: 600 }}>
-                          {currency} 小計:
+                          小計:{' '}
                           {formatMoney(
                             selectedCategoryDetails.totalsByCurrency.get(currency) || 0,
                             currency,
-                          )}
+                          )}{' '}
+                          ({currency})
                         </p>
                       )}
                       <div className="tx-list">
