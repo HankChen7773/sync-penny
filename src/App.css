@@ -1351,3 +1351,14 @@ textarea.note-textarea {
   -webkit-user-select: none;
 }
 .drag-handle:active { cursor: grabbing; color: #e2e8f0; }
+
+.detail-subtitle-compact {
+  margin: 0;
+  font-size: 0.72rem;
+  gap: 3px 4px;
+}
+.detail-subtitle-compact .subtitle-badge {
+  font-size: 0.72rem;
+  padding: 0 5px;
+  line-height: 1.45;
+}
