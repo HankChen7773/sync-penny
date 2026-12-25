@@ -130,10 +130,17 @@ function groupCategoriesByParent(
   return groups
 }
 
+const CURRENCY_SYMBOLS: Record<string, string> = {
+  TWD: '$', USD: '$', HKD: '$', AUD: '$', CAD: '$', SGD: '$', NZD: '$',
+  JPY: '¥', CNY: '¥', EUR: '€', GBP: '£', KRW: '₩', THB: '฿',
+  VND: '₫', PHP: '₱', INR: '₹', RUB: '₽', TRY: '₺',
+}
+
 function formatMoney(amount: number, currency?: string): string {
   const sign = amount < 0 ? '-' : ''
   const abs = Math.abs(amount).toLocaleString(undefined, { maximumFractionDigits: 2 })
-  return currency && currency !== 'TWD' ? `${sign}${currency} ${abs}` : `${sign}$${abs}`
+  const symbol = (currency && CURRENCY_SYMBOLS[currency]) || '$'
+  return `${sign}${symbol}${abs}`
 }
 
 function getTodayDateString(): string {
@@ -222,6 +229,18 @@ const WarningIcon = () => (
   <svg {...iconProps}>
     <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
     <path d="M12 9v4M12 17h.01" />
+  </svg>
+)
+
+const FolderIcon = () => (
+  <svg {...iconProps}>
+    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2Z" />
+  </svg>
+)
+const TagIcon = () => (
+  <svg {...iconProps}>
+    <path d="M12 2H2v10l9.29 9.29a1 1 0 0 0 1.42 0l8.58-8.58a1 1 0 0 0 0-1.42Z" />
+    <circle cx="7" cy="7" r="1" />
   </svg>
 )
 
@@ -2865,7 +2884,7 @@ function App() {
                             )}
                           </div>
                           <div className="tx-meta">
-                            {`起始金額 ${physical.currency} ${formatMoney(signedBalance(physical, physical.initialBalance), physical.currency)}`}
+                            {`起始金額 ${formatMoney(signedBalance(physical, physical.initialBalance), physical.currency)}`}
                             {physical.note ? ` · ${physical.note}` : ''}
                           </div>
                         </div>
@@ -3387,7 +3406,7 @@ function App() {
           <div className="sheet-modal detail-sheet-modal">
             <div className="sheet-header">
               <h2 className="card-title">
-                {accountNameMap.get(selectedAccountDetails.account.id) || selectedAccountDetails.account.name} ({selectedAccountDetails.items.length})
+                {accountNameMap.get(selectedAccountDetails.account.id) || selectedAccountDetails.account.name}{selectedAccountDetails.account.kind === 'physical' ? ` ${selectedAccountDetails.account.currency}` : ''} ({selectedAccountDetails.items.length})
               </h2>
               <div className="sheet-header-actions">
                 <button
@@ -3572,15 +3591,15 @@ function App() {
                     const recon = aggregates.reconciliation.get(acc.id)
                     const actual = recon?.actual ?? accountBalances.get(acc.id) ?? 0
                     const allocated = recon?.allocatedTotal ?? actual
-                    return `實際餘額：${formatMoney(signedBalance(acc, actual), acc.currency)}｜分帳餘額：${formatMoney(signedBalance(acc, allocated), acc.currency)}｜區間小計：${formatMoney(selectedAccountDetails.periodNet, acc.currency)}`
+                    return `實際:${formatMoney(signedBalance(acc, actual), acc.currency)}|分帳:${formatMoney(signedBalance(acc, allocated), acc.currency)}|小計:${formatMoney(selectedAccountDetails.periodNet, acc.currency)}`
                   })()
-                : `目前餘額：${formatMoney(
+                : `餘額:${formatMoney(
                     signedBalance(
                       selectedAccountDetails.account,
                       accountBalances.get(selectedAccountDetails.account.id) ?? 0,
                     ),
                     'TWD',
-                  )} · 區間合計：${formatMoney(selectedAccountDetails.periodNet, 'TWD')}`}
+                  )}|小計:${formatMoney(selectedAccountDetails.periodNet, 'TWD')}`}
               {selectedAccountDetails.account.note
                 ? ` · 備註：${selectedAccountDetails.account.note}`
                 : ''}
@@ -3670,7 +3689,17 @@ function App() {
         >
           <div className="sheet-modal detail-sheet-modal">
             <div className="sheet-header">
-              <h2 className="card-title">
+              <h2 className="card-title" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <span
+                  style={{ display: 'inline-flex' }}
+                  title={
+                    selectedCategoryDetails.category.parentId
+                      ? `主分類：${categoriesList.find((c) => c.id === selectedCategoryDetails.category.parentId)?.name || ''}`
+                      : '主分類'
+                  }
+                >
+                  {selectedCategoryDetails.category.parentId ? <TagIcon /> : <FolderIcon />}
+                </span>
                 {selectedCategoryDetails.category.name} ({selectedCategoryDetails.items.length})
               </h2>
               <div className="sheet-header-actions">
@@ -3827,47 +3856,68 @@ function App() {
             </div>
 
             <p className="helper">
-              類型：{TX_TYPE_LABELS[selectedCategoryDetails.category.txType]}
-              {!selectedCategoryDetails.category.parentId ? ' · 母分類（含底下子分類）' : ''} ·
-              區間合計{' '}
+              小計:
               {selectedCategoryDetails.totalsByCurrency.size === 0
                 ? '$0'
                 : Array.from(selectedCategoryDetails.totalsByCurrency.entries())
                     .map(([cur, amt]) => formatMoney(amt, cur))
-                    .join(' · ')}
+                    .join('|')}
             </p>
             <div className="detail-tx-scroll">
               {selectedCategoryDetails.items.length === 0 ? (
                 <p className="helper">此區間沒有交易紀錄。</p>
               ) : (
-                <div className="tx-list">
-                  {selectedCategoryDetails.items.map((tx) => {
-                    const accountLabel = txAccountLabel(tx)
-                    return (
-                      <div
-                        key={tx.id}
-                        className="tx-item tx-item-clickable"
-                        onClick={() => openEditTransactionModal(tx)}
-                      >
-                        <div className="tx-left">
-                          <div className="tx-title">
-                            <span>{tx.category}</span>
-                            <span className="tx-account-tag">({accountLabel})</span>
-                            {!tx.synced && <span className="badge pending">待同步</span>}
-                          </div>
-                          {tx.note && <div className="tx-meta">{tx.note}</div>}
-                        </div>
-                        <div className="tx-right">
-                          <span className={`tx-amount ${tx.type}`}>
-                            {tx.type === 'expense' ? '-' : tx.type === 'income' ? '+' : '⇄ '}
-                            {formatMoney(tx.amount, txCurrency(tx, accountsById))}
-                          </span>
-                          <span className="tx-date-sub">{tx.date}</span>
-                        </div>
+                Array.from(
+                  selectedCategoryDetails.items.reduce((groups, tx) => {
+                    const cur = txCurrency(tx, accountsById)
+                    const list = groups.get(cur) || []
+                    list.push(tx)
+                    groups.set(cur, list)
+                    return groups
+                  }, new Map<string, typeof selectedCategoryDetails.items>()),
+                )
+                  .sort(([a], [b]) => (a === 'TWD' ? -1 : b === 'TWD' ? 1 : a.localeCompare(b)))
+                  .map(([currency, groupItems]) => (
+                    <div key={currency} style={{ marginBottom: '12px' }}>
+                      {selectedCategoryDetails.totalsByCurrency.size > 1 && (
+                        <p className="helper" style={{ fontWeight: 600 }}>
+                          {currency} 小計:
+                          {formatMoney(
+                            selectedCategoryDetails.totalsByCurrency.get(currency) || 0,
+                            currency,
+                          )}
+                        </p>
+                      )}
+                      <div className="tx-list">
+                        {groupItems.map((tx) => {
+                          const accountLabel = txAccountLabel(tx)
+                          return (
+                            <div
+                              key={tx.id}
+                              className="tx-item tx-item-clickable"
+                              onClick={() => openEditTransactionModal(tx)}
+                            >
+                              <div className="tx-left">
+                                <div className="tx-title">
+                                  <span>{tx.category}</span>
+                                  <span className="tx-account-tag">({accountLabel})</span>
+                                  {!tx.synced && <span className="badge pending">待同步</span>}
+                                </div>
+                                {tx.note && <div className="tx-meta">{tx.note}</div>}
+                              </div>
+                              <div className="tx-right">
+                                <span className={`tx-amount ${tx.type}`}>
+                                  {tx.type === 'expense' ? '-' : tx.type === 'income' ? '+' : '⇄ '}
+                                  {formatMoney(tx.amount, txCurrency(tx, accountsById))}
+                                </span>
+                                <span className="tx-date-sub">{tx.date}</span>
+                              </div>
+                            </div>
+                          )
+                        })}
                       </div>
-                    )
-                  })}
-                </div>
+                    </div>
+                  ))
               )}
             </div>
           </div>
