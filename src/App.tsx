@@ -3042,7 +3042,7 @@ function App() {
                             style={{ display: 'block' }}
                             title="分帳餘額（分帳＋虛擬）"
                           >
-                            ({formatMoney(signedBalance(physical, allocatedBalance), physical.currency)})
+                            ({formatMoney(signedBalance(physical, recon?.split ?? 0), physical.currency)} + {formatMoney(signedBalance(physical, recon?.virtualTotal ?? 0), physical.currency)} = {formatMoney(signedBalance(physical, allocatedBalance), physical.currency)})
                           </span>
                         </span>
                       </div>
@@ -3755,8 +3755,7 @@ function App() {
                     return (
                       <>
                         <span className="subtitle-badge">實際 <strong>{formatMoney(signedBalance(acc, actual), acc.currency)}</strong></span>
-                        <span className="subtitle-badge">分帳 <strong>{formatMoney(signedBalance(acc, allocated), acc.currency)}</strong></span>
-                        <span className="subtitle-badge">小計 <strong>{formatMoney(selectedAccountDetails.periodNet, acc.currency)}</strong></span>
+                        <span className="subtitle-badge">分帳 <strong>{formatMoney(signedBalance(acc, allocated), acc.currency)}</strong> = {formatMoney(signedBalance(acc, recon?.split ?? 0), acc.currency)} + {formatMoney(signedBalance(acc, recon?.virtualTotal ?? 0), acc.currency)}</span>
                       </>
                     )
                   })()
@@ -3774,7 +3773,6 @@ function App() {
                         )}
                       </strong>
                     </span>
-                    <span className="subtitle-badge">小計 <strong>{formatMoney(selectedAccountDetails.periodNet, 'TWD')}</strong></span>
                   </>
                 )}
               {selectedAccountDetails.account.note && (
@@ -3784,6 +3782,15 @@ function App() {
               )}
             </div>
 
+            <div style={{ textAlign: 'right', fontSize: '0.85rem', color: '#94a3b8', margin: '4px 0' }}>
+              小計:{' '}
+              {formatMoney(
+                selectedAccountDetails.periodNet,
+                selectedAccountDetails.account.kind === 'virtual'
+                  ? 'TWD'
+                  : selectedAccountDetails.account.currency,
+              )}
+            </div>
             <div className="detail-tx-scroll">
               {selectedAccountDetails.items.length === 0 ? (
                 <p className="helper">此區間沒有交易紀錄。</p>
