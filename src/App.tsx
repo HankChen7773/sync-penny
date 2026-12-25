@@ -508,6 +508,7 @@ function App() {
   const [showAddTxModal, setShowAddTxModal] = useState(false)
   const [showRecurringModal, setShowRecurringModal] = useState(false)
   const [showInvoiceModal, setShowInvoiceModal] = useState(false)
+  const [showArchivedModal, setShowArchivedModal] = useState(false)
   const [showAddRecurringForm, setShowAddRecurringForm] = useState(false)
   const [editingRecurringId, setEditingRecurringId] = useState<string | null>(null)
   const [recTxType, setRecTxType] = useState<TransactionType>('expense')
@@ -1421,22 +1422,26 @@ function App() {
   }
 
 
-  /** 強制更新：檢查 Service Worker 新版、清快取後重新載入（本機資料不動） */
+  /** 強制更新：解除 Service Worker、清快取後重新載入（本機資料不動）。
+   *  只 update+清快取會與新版安裝競態，舊 SW 仍可能供應舊版；
+   *  unregister 後重新載入必定抓最新版，SW 會在載入時重新註冊。 */
   const handleForceRefresh = async () => {
     showNotice({ kind: 'info', text: '檢查更新中…' })
     try {
       if ('serviceWorker' in navigator) {
-        const reg = await navigator.serviceWorker.getRegistration()
-        await reg?.update()
+        const regs = await navigator.serviceWorker.getRegistrations()
+        await Promise.all(regs.map((reg) => reg.unregister()))
       }
       if ('caches' in window) {
         const keys = await caches.keys()
         await Promise.all(keys.map((k) => caches.delete(k)))
       }
     } catch {
-      // 清快取失敗仍重新載入
+      // 失敗仍重新載入
     }
-    window.location.reload()
+    const url = new URL(window.location.href)
+    url.searchParams.set('v', String(Date.now()))
+    window.location.replace(url.toString())
   }
 
   const handleSaveInvoiceSettings = () => {
@@ -2827,9 +2832,7 @@ function App() {
                   const pairs = aggregates.pairTotals.filter(
                     (pair) => pair.physicalId === physical.id && pair.virtualId,
                   )
-                  const allocated = pairs.reduce((sum, pair) => sum + pair.balance, 0)
                   const physicalTotal = accountBalances.get(physical.id) ?? physical.initialBalance
-                  const unallocated = physicalTotal - allocated
                   const recon = aggregates.reconciliation.get(physical.id)
                   const actualBalance = recon?.actual ?? physicalTotal
                   const allocatedBalance = recon?.allocatedTotal ?? physicalTotal
@@ -2862,11 +2865,7 @@ function App() {
                             )}
                           </div>
                           <div className="tx-meta">
-                            {`起始金額 ${formatMoney(signedBalance(physical, physical.initialBalance), physical.currency)}（已計入餘額）`}
-                            {pairs.length > 0
-                              ? ` · 未分配 ${formatMoney(signedBalance(physical, unallocated), physical.currency)} · 依標籤分配至 ${pairs.length} 個虛擬帳戶`
-                              : ''}
-                            {` · ${physical.currency}`}
+                            {`起始金額 ${physical.currency} ${formatMoney(signedBalance(physical, physical.initialBalance), physical.currency)}`}
                             {physical.note ? ` · ${physical.note}` : ''}
                           </div>
                         </div>
@@ -2902,7 +2901,6 @@ function App() {
                                     <span className="badge pending">已封存</span>
                                   )}
                                 </div>
-                                <div className="tx-meta">虛擬帳戶標籤 · {pair.count} 筆</div>
                               </div>
                               <span className={`tx-amount ${signedBalance(physical, pair.balance) < 0 ? 'expense' : 'income'}`}>
                                 {formatMoney(signedBalance(physical, pair.balance), pair.currency)}
@@ -2987,7 +2985,6 @@ function App() {
                                   <div className="tx-title">
                                     <span>{accountsById.get(pair.physicalId)?.name || pair.physicalId}</span>
                                   </div>
-                                  <div className="tx-meta">{pair.count} 筆交易標籤</div>
                                 </div>
                                 <span className={`tx-amount ${signedBalance(virtual, pair.balance) < 0 ? 'expense' : 'income'}`}>
                                   {formatMoney(signedBalance(virtual, pair.balance), pair.currency)}
@@ -3575,7 +3572,7 @@ function App() {
                     const recon = aggregates.reconciliation.get(acc.id)
                     const actual = recon?.actual ?? accountBalances.get(acc.id) ?? 0
                     const allocated = recon?.allocatedTotal ?? actual
-                    return `實際餘額：${formatMoney(signedBalance(acc, actual), acc.currency)}｜分帳餘額：${formatMoney(signedBalance(acc, allocated), acc.currency)}`
+                    return `實際餘額：${formatMoney(signedBalance(acc, actual), acc.currency)}｜分帳餘額：${formatMoney(signedBalance(acc, allocated), acc.currency)}｜區間小計：${formatMoney(selectedAccountDetails.periodNet, acc.currency)}`
                   })()
                 : `目前餘額：${formatMoney(
                     signedBalance(
@@ -4599,6 +4596,26 @@ function App() {
           <section className="card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
               <div>
+                <h2 className="card-title" style={{ marginBottom: '4px' }}>封存管理</h2>
+                <p className="helper" style={{ marginBottom: 0 }}>
+                  已封存帳戶 {accounts.filter((a) => a.isArchived).length} 個、分類 {categoriesList.filter((c) => c.isArchived).length} 個，可在此恢復。
+                </p>
+              </div>
+              <button
+                type="button"
+                className="icon-btn icon-btn-primary"
+                title="管理封存帳戶與分類"
+                aria-label="管理封存帳戶與分類"
+                onClick={() => setShowArchivedModal(true)}
+              >
+                <SettingsIcon />
+              </button>
+            </div>
+          </section>
+
+          <section className="card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+              <div>
                 <h2 className="card-title" style={{ marginBottom: '4px' }}>雲端發票同步</h2>
                 <p className="helper" style={{ marginBottom: 0 }}>
                   {config.invoiceScriptUrl
@@ -4692,6 +4709,82 @@ function App() {
             )}
           </section>
         </>
+      )}
+
+      {showArchivedModal && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <div className="sheet-modal">
+            <div className="sheet-header">
+              <h2 className="card-title">封存管理</h2>
+              <button
+                type="button"
+                className="icon-btn sheet-close-btn"
+                aria-label="關閉"
+                onClick={() => setShowArchivedModal(false)}
+              >
+                ✕
+              </button>
+            </div>
+            <h3 className="card-title" style={{ fontSize: '0.95rem' }}>已封存帳戶</h3>
+            {accounts.filter((a) => a.isArchived).length === 0 ? (
+              <p className="helper">沒有已封存帳戶。</p>
+            ) : (
+              <div className="tx-list">
+                {accounts
+                  .filter((a) => a.isArchived)
+                  .map((acc) => (
+                    <div key={acc.id} className="tx-item">
+                      <div className="tx-left" style={{ flex: 1 }}>
+                        <div className="tx-title">
+                          <span>{acc.name}</span>
+                          <span className="badge">{acc.kind === 'physical' ? '實體' : '虛擬'}</span>
+                          <span className={`badge ${acc.type === 'liability' ? 'pending' : 'synced'}`}>
+                            {ACCOUNT_TYPE_LABELS[acc.type]}
+                          </span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        disabled={busy}
+                        onClick={() => void handleToggleArchiveAccount(acc)}
+                      >
+                        恢復
+                      </button>
+                    </div>
+                  ))}
+              </div>
+            )}
+            <h3 className="card-title" style={{ fontSize: '0.95rem', marginTop: '16px' }}>已封存分類</h3>
+            {categoriesList.filter((c) => c.isArchived).length === 0 ? (
+              <p className="helper">沒有已封存分類。</p>
+            ) : (
+              <div className="tx-list">
+                {categoriesList
+                  .filter((c) => c.isArchived)
+                  .map((cat) => (
+                    <div key={cat.id} className="tx-item">
+                      <div className="tx-left" style={{ flex: 1 }}>
+                        <div className="tx-title">
+                          <span>{cat.name}</span>
+                          <span className="badge">{cat.txType === 'income' ? '收入' : '支出'}</span>
+                          <span className="badge">{cat.parentId ? '子分類' : '母分類'}</span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        disabled={busy}
+                        onClick={() => void handleToggleArchiveCategory(cat)}
+                      >
+                        恢復
+                      </button>
+                    </div>
+                  ))}
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       {showInvoiceModal && (

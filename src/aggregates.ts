@@ -167,6 +167,7 @@ export function computeAggregates(
       entry = { currency, assets: 0, liabilities: 0, netWorth: 0 }
       currencyMap.set(currency, entry)
     }
+    // 淨資產只用實際餘額（1.1），不重複加總分帳/虛擬餘額；虛擬帳戶不納入
     const bal = accountBalances.get(acc.id) ?? acc.initialBalance
     if (acc.type === 'liability') entry.liabilities -= bal // 負債為扣項：餘額以正數記錄欠款，彙總時扣除
     else entry.assets += bal
