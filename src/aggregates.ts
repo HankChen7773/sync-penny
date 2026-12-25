@@ -46,6 +46,17 @@ export interface Aggregates {
    * 實體帳戶底下的虛擬分配 = 同 physicalId 各列。
    */
   pairTotals: AccountPairTotal[]
+  /**
+   * 實體帳戶對帳餘額：
+   * actual（實際餘額）= 起始 + 收入-支出 + 轉入-轉出（不含同一實體間轉帳）
+   * split（分帳餘額）= 起始 + 無虛擬標籤的收入-支出 + 無虛擬標籤側的轉入-轉出（含同一實體間轉帳）
+   * virtualTotal（虛擬餘額）= 有虛擬標籤的收入-支出 + 有虛擬標籤側的轉入-轉出
+   * allocatedTotal = split + virtualTotal，應與 actual 相等，不等代表資料不一致
+   */
+  reconciliation: Map<
+    string,
+    { actual: number; split: number; virtualTotal: number; allocatedTotal: number }
+  >
 }
 
 export function txCurrency(tx: Transaction, accountsById: Map<string, Account>): string {
@@ -175,5 +186,47 @@ export function computeAggregates(
     (a, b) =>
       a.physicalId.localeCompare(b.physicalId) || b.balance - a.balance,
   )
-  return { accountBalances, byCurrency, categoryTotals, pairTotals }
+
+  const reconciliation = new Map<
+    string,
+    { actual: number; split: number; virtualTotal: number; allocatedTotal: number }
+  >()
+  for (const acc of accounts) {
+    if (acc.kind !== 'physical') continue
+    reconciliation.set(acc.id, {
+      actual: acc.initialBalance,
+      split: acc.initialBalance,
+      virtualTotal: 0,
+      allocatedTotal: 0,
+    })
+  }
+  for (const tx of transactions) {
+    if (tx.type === 'transfer') {
+      const sides = [
+        { physicalId: tx.accountId, virtualId: tx.virtualAccountId || '', delta: -tx.amount * signOf(tx.accountId) },
+        ...(tx.toAccountId
+          ? [{ physicalId: tx.toAccountId, virtualId: tx.toVirtualAccountId || '', delta: txToAmount(tx) * signOf(tx.toAccountId) }]
+          : []),
+      ]
+      const samePhysical = tx.toAccountId === tx.accountId
+      for (const side of sides) {
+        const entry = reconciliation.get(side.physicalId)
+        if (!entry) continue
+        if (!samePhysical) entry.actual += side.delta
+        if (side.virtualId) entry.virtualTotal += side.delta
+        else entry.split += side.delta
+      }
+    } else {
+      const entry = reconciliation.get(tx.accountId)
+      if (!entry) continue
+      const delta = (tx.type === 'income' ? tx.amount : -tx.amount) * signOf(tx.accountId)
+      entry.actual += delta
+      if (tx.virtualAccountId) entry.virtualTotal += delta
+      else entry.split += delta
+    }
+  }
+  for (const entry of reconciliation.values()) {
+    entry.allocatedTotal = entry.split + entry.virtualTotal
+  }
+  return { accountBalances, byCurrency, categoryTotals, pairTotals, reconciliation }
 }

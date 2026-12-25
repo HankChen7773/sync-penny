@@ -218,6 +218,13 @@ const RefreshIcon = () => (
   </svg>
 )
 
+const WarningIcon = () => (
+  <svg {...iconProps}>
+    <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
+    <path d="M12 9v4M12 17h.01" />
+  </svg>
+)
+
 function App() {
   const [tab, setTab] = useState<Tab>('list')
   const [accounts, setAccounts] = useState<Account[]>(() => loadAccounts())
@@ -2823,6 +2830,10 @@ function App() {
                   const allocated = pairs.reduce((sum, pair) => sum + pair.balance, 0)
                   const physicalTotal = accountBalances.get(physical.id) ?? physical.initialBalance
                   const unallocated = physicalTotal - allocated
+                  const recon = aggregates.reconciliation.get(physical.id)
+                  const actualBalance = recon?.actual ?? physicalTotal
+                  const allocatedBalance = recon?.allocatedTotal ?? physicalTotal
+                  const reconDiff = Math.round((actualBalance - allocatedBalance) * 100) / 100
                   const openDetail = (id: string) => {
                     setEditingAccId(null)
                     setAccDetailPeriodMode('month')
@@ -2839,6 +2850,16 @@ function App() {
                               {ACCOUNT_TYPE_LABELS[physical.type]}
                             </span>
                             {physical.isArchived && <span className="badge pending">已封存</span>}
+                            {reconDiff !== 0 && (
+                              <span
+                                className="badge pending"
+                                title={`實際餘額與分帳餘額差 ${formatMoney(signedBalance(physical, reconDiff), physical.currency)}`}
+                                aria-label="對帳不一致"
+                                style={{ display: 'inline-flex', alignItems: 'center', padding: '2px 6px' }}
+                              >
+                                <WarningIcon />
+                              </span>
+                            )}
                           </div>
                           <div className="tx-meta">
                             {`起始金額 ${formatMoney(signedBalance(physical, physical.initialBalance), physical.currency)}（已計入餘額）`}
@@ -2849,8 +2870,21 @@ function App() {
                             {physical.note ? ` · ${physical.note}` : ''}
                           </div>
                         </div>
-                        <span className={`tx-amount ${signedBalance(physical, physicalTotal) < 0 ? 'expense' : 'income'}`}>
-                          {formatMoney(signedBalance(physical, physicalTotal), physical.currency)}
+                        <span style={{ textAlign: 'right' }}>
+                          <span
+                            className={`tx-amount ${signedBalance(physical, actualBalance) < 0 ? 'expense' : 'income'}`}
+                            style={{ display: 'block' }}
+                            title="實際餘額"
+                          >
+                            {formatMoney(signedBalance(physical, actualBalance), physical.currency)}
+                          </span>
+                          <span
+                            className="tx-date-sub"
+                            style={{ display: 'block' }}
+                            title="分帳餘額（分帳＋虛擬）"
+                          >
+                            ({formatMoney(signedBalance(physical, allocatedBalance), physical.currency)})
+                          </span>
                         </span>
                       </div>
                       {pairs.length > 0 && (
@@ -3535,23 +3569,21 @@ function App() {
             </div>
 
             <p className="helper">
-              目前餘額（含起始金額）：
-              {formatMoney(
-                signedBalance(
-                  selectedAccountDetails.account,
-                  accountBalances.get(selectedAccountDetails.account.id) ?? 0,
-                ),
-                selectedAccountDetails.account.kind === 'virtual'
-                  ? 'TWD'
-                  : selectedAccountDetails.account.currency,
-              )}
-              {' · '}區間合計：
-              {formatMoney(
-                selectedAccountDetails.periodNet,
-                selectedAccountDetails.account.kind === 'virtual'
-                  ? 'TWD'
-                  : selectedAccountDetails.account.currency,
-              )}
+              {selectedAccountDetails.account.kind === 'physical'
+                ? (() => {
+                    const acc = selectedAccountDetails.account
+                    const recon = aggregates.reconciliation.get(acc.id)
+                    const actual = recon?.actual ?? accountBalances.get(acc.id) ?? 0
+                    const allocated = recon?.allocatedTotal ?? actual
+                    return `實際餘額：${formatMoney(signedBalance(acc, actual), acc.currency)}｜分帳餘額：${formatMoney(signedBalance(acc, allocated), acc.currency)}`
+                  })()
+                : `目前餘額：${formatMoney(
+                    signedBalance(
+                      selectedAccountDetails.account,
+                      accountBalances.get(selectedAccountDetails.account.id) ?? 0,
+                    ),
+                    'TWD',
+                  )} · 區間合計：${formatMoney(selectedAccountDetails.periodNet, 'TWD')}`}
               {selectedAccountDetails.account.note
                 ? ` · 備註：${selectedAccountDetails.account.note}`
                 : ''}
