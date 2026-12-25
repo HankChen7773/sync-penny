@@ -4045,7 +4045,7 @@ function App() {
               </div>
             </div>
 
-            <div className="detail-subtitle">
+            <div className="detail-subtitle" style={{ justifyContent: 'flex-end' }}>
               <span>小計:</span>
               {selectedCategoryDetails.totalsByCurrency.size === 0 ? (
                 <span className="subtitle-badge"><strong>$0</strong></span>
