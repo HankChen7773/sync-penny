@@ -42,6 +42,7 @@ export const ACCOUNT_HEADERS = [
   '封存',
   '備註',
   '舊依附實體帳戶ID',
+  '排序',
 ]
 
 export const CATEGORY_HEADERS = [
@@ -334,10 +335,11 @@ export async function syncAccountsToSheet(
       acc.isArchived ? 'TRUE' : 'FALSE',
       acc.note,
       acc.legacyParentId || '',
+      acc.sortOrder ?? '',
     ]),
   ]
 
-  const range = `${accountsSheetName}!A1:I${rows.length}`
+  const range = `${accountsSheetName}!A1:J${rows.length}`
   await parseGoogleResponse(
     await fetch(
       `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
@@ -363,7 +365,7 @@ export async function fetchAccountsFromSheet(
   accountsSheetName: string,
 ): Promise<Account[]> {
   await ensureSheetTabExists(accessToken, spreadsheetId, accountsSheetName)
-  const range = `${accountsSheetName}!A2:I`
+  const range = `${accountsSheetName}!A2:J`
   const res = await fetch(
     `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
     {
@@ -407,6 +409,7 @@ export async function fetchAccountsFromSheet(
           currency: isVirtual ? '' : (isNineCol ? row[6] : row[5])?.trim() || 'TWD',
           isArchived: String(isNineCol ? row[7] : row[6]).toUpperCase() === 'TRUE',
           note: (isNineCol ? row[8] : row[7]) || '',
+          sortOrder: row[9] !== undefined && row[9] !== '' ? Number(row[9]) : undefined,
         }
       }
 

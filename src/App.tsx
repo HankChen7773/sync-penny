@@ -336,6 +336,7 @@ function App() {
 
   // Account edit & new account form state
   const [accViewType, setAccViewType] = useState<AccountType>('asset')
+  const [accOrderMode, setAccOrderMode] = useState(false)
   const [accKind, setAccKind] = useState<'physical' | 'virtual'>('physical')
   const [accName, setAccName] = useState('')
   const [accParentId, setAccParentId] = useState('')
@@ -382,8 +383,8 @@ function App() {
     () => activeAccounts.filter((a) => a.kind === 'physical'),
     [activeAccounts],
   )
-  const physicalAccounts = parentAccounts
-  const virtualAccounts = activeAccounts.filter((a) => a.kind === 'virtual')
+  const physicalAccounts = [...parentAccounts].sort((a, b) => (a.sortOrder ?? Number.MAX_SAFE_INTEGER) - (b.sortOrder ?? Number.MAX_SAFE_INTEGER))
+  const virtualAccounts = activeAccounts.filter((a) => a.kind === 'virtual').sort((a, b) => (a.sortOrder ?? Number.MAX_SAFE_INTEGER) - (b.sortOrder ?? Number.MAX_SAFE_INTEGER))
   /** 負債帳戶為扣項：餘額正數代表欠款，顯示與彙總時取負 */
   const signedBalance = (acc: Account | undefined, bal: number) =>
     acc?.type === 'liability' ? -bal : bal
@@ -2299,6 +2300,53 @@ function App() {
     )
   }
 
+  const sortAccountsForDisplay = (list: Account[]) =>
+    [...list].sort(
+      (a, b) =>
+        (a.sortOrder ?? Number.MAX_SAFE_INTEGER) - (b.sortOrder ?? Number.MAX_SAFE_INTEGER),
+    )
+
+  const handleMoveAccount = async (acc: Account, direction: -1 | 1) => {
+    const group = sortAccountsForDisplay(
+      accounts.filter((a) => a.kind === acc.kind && a.type === acc.type),
+    )
+    const idx = group.findIndex((a) => a.id === acc.id)
+    const swapIdx = idx + direction
+    if (idx < 0 || swapIdx < 0 || swapIdx >= group.length) return
+    const reordered = [...group]
+    ;[reordered[idx], reordered[swapIdx]] = [reordered[swapIdx], reordered[idx]]
+    const orderById = new Map(reordered.map((a, i) => [a.id, i]))
+    const nextAccounts = accounts.map((a) =>
+      orderById.has(a.id) ? { ...a, sortOrder: orderById.get(a.id) } : a,
+    )
+    updateAccounts(nextAccounts)
+    await pushAccountsIfConnected(nextAccounts, `已調整帳戶「${acc.name}」順序`)
+  }
+
+  const renderOrderButtons = (acc: Account) =>
+    accOrderMode ? (
+      <span style={{ display: 'inline-flex', gap: '4px' }} onClick={(e) => e.stopPropagation()}>
+        <button
+          type="button"
+          className="icon-btn"
+          title="上移"
+          aria-label={`上移 ${acc.name}`}
+          onClick={() => void handleMoveAccount(acc, -1)}
+        >
+          ↑
+        </button>
+        <button
+          type="button"
+          className="icon-btn"
+          title="下移"
+          aria-label={`下移 ${acc.name}`}
+          onClick={() => void handleMoveAccount(acc, 1)}
+        >
+          ↓
+        </button>
+      </span>
+    ) : null
+
   const handleSaveRenameAccount = async (target: Account) => {
     const trimmed = editingAccName.trim()
     const trimmedNote = editingAccNote.trim()
@@ -2826,6 +2874,15 @@ function App() {
               </div>
               <button
                 type="button"
+                className={`icon-btn${accOrderMode ? ' icon-btn-primary' : ''}`}
+                title={accOrderMode ? '完成排序' : '自訂帳戶順序'}
+                aria-label={accOrderMode ? '完成排序' : '自訂帳戶順序'}
+                onClick={() => setAccOrderMode((v) => !v)}
+              >
+                <SettingsIcon />
+              </button>
+              <button
+                type="button"
                 className="icon-btn icon-btn-primary"
                 title="新增帳戶"
                 aria-label="新增帳戶"
@@ -2845,9 +2902,9 @@ function App() {
               </p>
             ) : (
             <div className="tx-list">
-              {accounts
-                .filter((acc) => acc.kind === 'physical' && acc.type === accViewType)
-                .map((physical) => {
+              {sortAccountsForDisplay(
+                accounts.filter((acc) => acc.kind === 'physical' && acc.type === accViewType),
+              ).map((physical) => {
                   const pairs = aggregates.pairTotals.filter(
                     (pair) => pair.physicalId === physical.id && pair.virtualId,
                   )
@@ -2888,6 +2945,7 @@ function App() {
                             {physical.note ? ` · ${physical.note}` : ''}
                           </div>
                         </div>
+                        {renderOrderButtons(physical)}
                         <span style={{ textAlign: 'right' }}>
                           <span
                             className={`tx-amount ${signedBalance(physical, actualBalance) < 0 ? 'expense' : 'income'}`}
@@ -2938,7 +2996,7 @@ function App() {
           <section className="card">
             <h2 className="card-title">{ACCOUNT_TYPE_LABELS[accViewType]}虛擬帳戶（跨實體帳戶總額）</h2>
             {(() => {
-              const virtuals = accounts.filter((a) => a.kind === 'virtual' && a.type === accViewType)
+              const virtuals = sortAccountsForDisplay(accounts.filter((a) => a.kind === 'virtual' && a.type === accViewType))
               if (virtuals.length === 0)
                 return <p className="helper">尚無{ACCOUNT_TYPE_LABELS[accViewType]}虛擬帳戶。</p>
               const openDetail = (id: string) => {
@@ -2968,6 +3026,7 @@ function App() {
                                 : `尚無交易標籤${virtual.note ? ` · ${virtual.note}` : ''}`}
                             </div>
                           </div>
+                          {renderOrderButtons(virtual)}
                           <span style={{ textAlign: 'right' }}>
                             {currencies.length === 0 ? (
                               <span className="tx-amount income">{formatMoney(0, 'TWD')}</span>

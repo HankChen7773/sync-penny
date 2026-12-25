@@ -16,6 +16,8 @@ export interface Account {
   currency: string
   isArchived: boolean
   note: string
+  /** 自訂顯示順序（帳戶頁），未設定時依原順序 */
+  sortOrder?: number
 }
 
 export interface Transaction {
