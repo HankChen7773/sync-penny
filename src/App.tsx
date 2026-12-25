@@ -2884,7 +2884,7 @@ function App() {
                             )}
                           </div>
                           <div className="tx-meta">
-                            {`起始金額 ${formatMoney(signedBalance(physical, physical.initialBalance), physical.currency)}`}
+                            {`起始金額 ${physical.currency} ${formatMoney(signedBalance(physical, physical.initialBalance), physical.currency)}`}
                             {physical.note ? ` · ${physical.note}` : ''}
                           </div>
                         </div>
@@ -3584,26 +3584,48 @@ function App() {
               </div>
             </div>
 
-            <p className="helper">
+            <div className="detail-subtitle">
               {selectedAccountDetails.account.kind === 'physical'
                 ? (() => {
                     const acc = selectedAccountDetails.account
                     const recon = aggregates.reconciliation.get(acc.id)
                     const actual = recon?.actual ?? accountBalances.get(acc.id) ?? 0
                     const allocated = recon?.allocatedTotal ?? actual
-                    return `實際:${formatMoney(signedBalance(acc, actual), acc.currency)}|分帳:${formatMoney(signedBalance(acc, allocated), acc.currency)}|小計:${formatMoney(selectedAccountDetails.periodNet, acc.currency)}`
+                    return (
+                      <>
+                        <span>實際 <strong>{formatMoney(signedBalance(acc, actual), acc.currency)}</strong></span>
+                        <span className="detail-subtitle-sep">|</span>
+                        <span>分帳 <strong>{formatMoney(signedBalance(acc, allocated), acc.currency)}</strong></span>
+                        <span className="detail-subtitle-sep">|</span>
+                        <span>小計 <strong>{formatMoney(selectedAccountDetails.periodNet, acc.currency)}</strong></span>
+                      </>
+                    )
                   })()
-                : `餘額:${formatMoney(
-                    signedBalance(
-                      selectedAccountDetails.account,
-                      accountBalances.get(selectedAccountDetails.account.id) ?? 0,
-                    ),
-                    'TWD',
-                  )}|小計:${formatMoney(selectedAccountDetails.periodNet, 'TWD')}`}
-              {selectedAccountDetails.account.note
-                ? ` · 備註：${selectedAccountDetails.account.note}`
-                : ''}
-            </p>
+                : (
+                  <>
+                    <span>
+                      餘額{' '}
+                      <strong>
+                        {formatMoney(
+                          signedBalance(
+                            selectedAccountDetails.account,
+                            accountBalances.get(selectedAccountDetails.account.id) ?? 0,
+                          ),
+                          'TWD',
+                        )}
+                      </strong>
+                    </span>
+                    <span className="detail-subtitle-sep">|</span>
+                    <span>小計 <strong>{formatMoney(selectedAccountDetails.periodNet, 'TWD')}</strong></span>
+                  </>
+                )}
+              {selectedAccountDetails.account.note && (
+                <>
+                  <span className="detail-subtitle-sep">|</span>
+                  <span>備註：{selectedAccountDetails.account.note}</span>
+                </>
+              )}
+            </div>
 
             <div className="detail-tx-scroll">
               {selectedAccountDetails.items.length === 0 ? (
@@ -3855,14 +3877,21 @@ function App() {
               </div>
             </div>
 
-            <p className="helper">
-              小計:
-              {selectedCategoryDetails.totalsByCurrency.size === 0
-                ? '$0'
-                : Array.from(selectedCategoryDetails.totalsByCurrency.entries())
-                    .map(([cur, amt]) => formatMoney(amt, cur))
-                    .join('|')}
-            </p>
+            <div className="detail-subtitle">
+              <span>小計</span>
+              {selectedCategoryDetails.totalsByCurrency.size === 0 ? (
+                <strong>$0</strong>
+              ) : (
+                Array.from(selectedCategoryDetails.totalsByCurrency.entries()).map(
+                  ([cur, amt], idx) => (
+                    <span key={cur} style={{ display: 'inline-flex', gap: '10px', alignItems: 'center' }}>
+                      {idx > 0 && <span className="detail-subtitle-sep">|</span>}
+                      <strong>{formatMoney(amt, cur)}</strong>
+                    </span>
+                  ),
+                )
+              )}
+            </div>
             <div className="detail-tx-scroll">
               {selectedCategoryDetails.items.length === 0 ? (
                 <p className="helper">此區間沒有交易紀錄。</p>

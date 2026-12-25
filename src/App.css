@@ -1301,3 +1301,24 @@ textarea.note-textarea {
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+
+/* 明細副標：間隔排版，避免金額擠在一起 */
+.detail-subtitle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  font-size: 0.85rem;
+  color: var(--muted, #94a3b8);
+  margin: 8px 0 12px;
+  line-height: 1.6;
+}
+.detail-subtitle strong {
+  color: inherit;
+  font-weight: 600;
+  margin-left: 2px;
+}
+.detail-subtitle-sep {
+  opacity: 0.45;
+}
