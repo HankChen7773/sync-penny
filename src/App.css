@@ -1353,7 +1353,7 @@ textarea.note-textarea {
 .drag-handle:active { cursor: grabbing; color: #e2e8f0; }
 
 .detail-subtitle-compact {
-  margin: 0.3em 0;
+  margin: 2px 0;
   font-size: 0.72rem;
   gap: 3px 4px;
 }
@@ -1365,5 +1365,5 @@ textarea.note-textarea {
 
 /* 小計緊貼清單第一項右上方，0.3 行間距 */
 .detail-subtitle[style*="flex-end"] {
-  margin: 0 0 0.3em;
+  margin: 0 0 2px;
 }
