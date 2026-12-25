@@ -2984,9 +2984,13 @@ function App() {
               {sortAccountsForDisplay(
                 accounts.filter((acc) => acc.kind === 'physical' && acc.type === accViewType),
               ).map((physical) => {
-                  const pairs = aggregates.pairTotals.filter(
-                    (pair) => pair.physicalId === physical.id && pair.virtualId,
-                  )
+                  const pairs = aggregates.pairTotals
+                    .filter((pair) => pair.physicalId === physical.id && pair.virtualId)
+                    .sort(
+                      (x, y) =>
+                        (accountsById.get(x.virtualId)?.sortOrder ?? Number.MAX_SAFE_INTEGER) -
+                        (accountsById.get(y.virtualId)?.sortOrder ?? Number.MAX_SAFE_INTEGER),
+                    )
                   const physicalTotal = accountBalances.get(physical.id) ?? physical.initialBalance
                   const recon = aggregates.reconciliation.get(physical.id)
                   const actualBalance = recon?.actual ?? physicalTotal

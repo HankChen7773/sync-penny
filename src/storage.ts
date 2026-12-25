@@ -89,6 +89,7 @@ export function loadAccounts(): Account[] {
         currency: kind === 'virtual' ? '' : acc.currency || 'TWD',
         isArchived: Boolean(acc.isArchived),
         note: acc.note || '',
+        sortOrder: acc.sortOrder !== undefined && acc.sortOrder !== null ? Number(acc.sortOrder) : undefined,
       }
     })
   } catch {
