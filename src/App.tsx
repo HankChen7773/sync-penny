@@ -3786,7 +3786,7 @@ function App() {
               )}
             </div>
 
-            <div style={{ textAlign: 'right', fontSize: '0.85rem', color: '#94a3b8', margin: '4px 0' }}>
+            <div style={{ textAlign: 'right', fontSize: '0.85rem', color: '#94a3b8', margin: '0 0 4px' }}>
               小計:{' '}
               {formatMoney(
                 selectedAccountDetails.periodNet,
