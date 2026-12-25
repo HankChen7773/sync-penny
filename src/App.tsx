@@ -3570,47 +3570,9 @@ function App() {
         >
           <div className="sheet-modal detail-sheet-modal">
             <div className="sheet-header">
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 }}>
-                <h2 className="card-title">
+              <h2 className="card-title">
                   {accountNameMap.get(selectedAccountDetails.account.id) || selectedAccountDetails.account.name}{selectedAccountDetails.account.kind === 'physical' ? ` ${selectedAccountDetails.account.currency}` : ''} ({selectedAccountDetails.items.length})
                 </h2>
-              <div className="detail-subtitle detail-subtitle-compact">
-                {selectedAccountDetails.account.kind === 'physical'
-                  ? (() => {
-                      const acc = selectedAccountDetails.account
-                      const recon = aggregates.reconciliation.get(acc.id)
-                      const actual = recon?.actual ?? accountBalances.get(acc.id) ?? 0
-                      const allocated = recon?.allocatedTotal ?? actual
-                      return (
-                        <>
-                          <span className="subtitle-badge">實際 <strong>{formatMoney(signedBalance(acc, actual), acc.currency)}</strong></span>
-                          <span className="subtitle-badge">分帳 <strong>{formatMoney(signedBalance(acc, allocated), acc.currency)}</strong> = {formatMoney(signedBalance(acc, recon?.split ?? 0), acc.currency)} + {formatMoney(signedBalance(acc, recon?.virtualTotal ?? 0), acc.currency)}</span>
-                        </>
-                      )
-                    })()
-                  : (
-                    <>
-                      <span className="subtitle-badge">
-                        餘額{' '}
-                        <strong>
-                          {formatMoney(
-                            signedBalance(
-                              selectedAccountDetails.account,
-                              accountBalances.get(selectedAccountDetails.account.id) ?? 0,
-                            ),
-                            'TWD',
-                          )}
-                        </strong>
-                      </span>
-                    </>
-                  )}
-                {selectedAccountDetails.account.note && (
-                  <>
-                    <span className="subtitle-badge">備註：{selectedAccountDetails.account.note}</span>
-                  </>
-                )}
-              </div>
-              </div>
               <div className="sheet-header-actions">
                 <button
                   type="button"
@@ -3787,7 +3749,43 @@ function App() {
               </div>
             </div>
 
-            <div style={{ textAlign: 'right', fontSize: '0.85rem', color: '#94a3b8', margin: '0 0 4px' }}>
+            <div className="detail-subtitle detail-subtitle-compact">
+              {selectedAccountDetails.account.kind === 'physical'
+                ? (() => {
+                    const acc = selectedAccountDetails.account
+                    const recon = aggregates.reconciliation.get(acc.id)
+                    const actual = recon?.actual ?? accountBalances.get(acc.id) ?? 0
+                    const allocated = recon?.allocatedTotal ?? actual
+                    return (
+                      <>
+                        <span className="subtitle-badge">實際 <strong>{formatMoney(signedBalance(acc, actual), acc.currency)}</strong></span>
+                        <span className="subtitle-badge">分帳 <strong>{formatMoney(signedBalance(acc, allocated), acc.currency)}</strong> = {formatMoney(signedBalance(acc, recon?.split ?? 0), acc.currency)} + {formatMoney(signedBalance(acc, recon?.virtualTotal ?? 0), acc.currency)}</span>
+                      </>
+                    )
+                  })()
+                : (
+                  <>
+                    <span className="subtitle-badge">
+                      餘額{' '}
+                      <strong>
+                        {formatMoney(
+                          signedBalance(
+                            selectedAccountDetails.account,
+                            accountBalances.get(selectedAccountDetails.account.id) ?? 0,
+                          ),
+                          'TWD',
+                        )}
+                      </strong>
+                    </span>
+                  </>
+                )}
+              {selectedAccountDetails.account.note && (
+                <>
+                  <span className="subtitle-badge">備註：{selectedAccountDetails.account.note}</span>
+                </>
+              )}
+            </div>
+            <div style={{ textAlign: 'right', fontSize: '0.85rem', color: '#94a3b8', margin: '0 0 0.3em', lineHeight: 1.2 }}>
               小計:{' '}
               {formatMoney(
                 selectedAccountDetails.periodNet,
