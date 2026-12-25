@@ -2986,11 +2986,15 @@ function App() {
               ).map((physical) => {
                   const pairs = aggregates.pairTotals
                     .filter((pair) => pair.physicalId === physical.id && pair.virtualId)
-                    .sort(
-                      (x, y) =>
-                        (accountsById.get(x.virtualId)?.sortOrder ?? Number.MAX_SAFE_INTEGER) -
-                        (accountsById.get(y.virtualId)?.sortOrder ?? Number.MAX_SAFE_INTEGER),
-                    )
+                    .sort((x, y) => {
+                      const orderOf = (virtualId: string) => {
+                        const acc = accountsById.get(virtualId)
+                        if (acc?.sortOrder !== undefined) return acc.sortOrder
+                        const idx = virtualAccounts.findIndex((a) => a.id === virtualId)
+                        return idx >= 0 ? idx : Number.MAX_SAFE_INTEGER
+                      }
+                      return orderOf(x.virtualId) - orderOf(y.virtualId)
+                    })
                   const physicalTotal = accountBalances.get(physical.id) ?? physical.initialBalance
                   const recon = aggregates.reconciliation.get(physical.id)
                   const actualBalance = recon?.actual ?? physicalTotal
