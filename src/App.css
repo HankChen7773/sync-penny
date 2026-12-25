@@ -1311,7 +1311,7 @@ textarea.note-textarea {
   gap: 4px 6px;
   font-size: 0.85rem;
   color: var(--muted, #94a3b8);
-  margin: 6px 0 2px;
+  margin: 2px 0 6px;
   line-height: 1.4;
 }
 .detail-subtitle strong {

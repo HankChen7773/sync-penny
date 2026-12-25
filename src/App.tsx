@@ -3679,6 +3679,43 @@ function App() {
               </div>
             )}
 
+            <div className="detail-subtitle">
+              {selectedAccountDetails.account.kind === 'physical'
+                ? (() => {
+                    const acc = selectedAccountDetails.account
+                    const recon = aggregates.reconciliation.get(acc.id)
+                    const actual = recon?.actual ?? accountBalances.get(acc.id) ?? 0
+                    const allocated = recon?.allocatedTotal ?? actual
+                    return (
+                      <>
+                        <span className="subtitle-badge">實際 <strong>{formatMoney(signedBalance(acc, actual), acc.currency)}</strong></span>
+                        <span className="subtitle-badge">分帳 <strong>{formatMoney(signedBalance(acc, allocated), acc.currency)}</strong> = {formatMoney(signedBalance(acc, recon?.split ?? 0), acc.currency)} + {formatMoney(signedBalance(acc, recon?.virtualTotal ?? 0), acc.currency)}</span>
+                      </>
+                    )
+                  })()
+                : (
+                  <>
+                    <span className="subtitle-badge">
+                      餘額{' '}
+                      <strong>
+                        {formatMoney(
+                          signedBalance(
+                            selectedAccountDetails.account,
+                            accountBalances.get(selectedAccountDetails.account.id) ?? 0,
+                          ),
+                          'TWD',
+                        )}
+                      </strong>
+                    </span>
+                  </>
+                )}
+              {selectedAccountDetails.account.note && (
+                <>
+                  <span className="subtitle-badge">備註：{selectedAccountDetails.account.note}</span>
+                </>
+              )}
+            </div>
+
             <div className="cw-month-bar">
               <div className="segmented segmented-2" style={{ width: '112px' }}>
                 <button
@@ -3747,43 +3784,6 @@ function App() {
                   </select>
                 )}
               </div>
-            </div>
-
-            <div className="detail-subtitle">
-              {selectedAccountDetails.account.kind === 'physical'
-                ? (() => {
-                    const acc = selectedAccountDetails.account
-                    const recon = aggregates.reconciliation.get(acc.id)
-                    const actual = recon?.actual ?? accountBalances.get(acc.id) ?? 0
-                    const allocated = recon?.allocatedTotal ?? actual
-                    return (
-                      <>
-                        <span className="subtitle-badge">實際 <strong>{formatMoney(signedBalance(acc, actual), acc.currency)}</strong></span>
-                        <span className="subtitle-badge">分帳 <strong>{formatMoney(signedBalance(acc, allocated), acc.currency)}</strong> = {formatMoney(signedBalance(acc, recon?.split ?? 0), acc.currency)} + {formatMoney(signedBalance(acc, recon?.virtualTotal ?? 0), acc.currency)}</span>
-                      </>
-                    )
-                  })()
-                : (
-                  <>
-                    <span className="subtitle-badge">
-                      餘額{' '}
-                      <strong>
-                        {formatMoney(
-                          signedBalance(
-                            selectedAccountDetails.account,
-                            accountBalances.get(selectedAccountDetails.account.id) ?? 0,
-                          ),
-                          'TWD',
-                        )}
-                      </strong>
-                    </span>
-                  </>
-                )}
-              {selectedAccountDetails.account.note && (
-                <>
-                  <span className="subtitle-badge">備註：{selectedAccountDetails.account.note}</span>
-                </>
-              )}
             </div>
 
             <div style={{ textAlign: 'right', fontSize: '0.85rem', color: '#94a3b8', margin: '0 0 4px' }}>
