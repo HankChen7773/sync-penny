@@ -1565,3 +1565,52 @@ textarea.note-textarea {
 .physical-card .account-group-main .tx-title {
   line-height: 1.25;
 }
+
+/* 實體卡片主列：兩行格線對齊 */
+.account-main-grid {
+  display: block;
+  position: relative;
+}
+.account-main-row1 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+}
+.account-main-name {
+  font-size: 1.05rem;
+  font-weight: 700;
+  line-height: 1.3;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.account-main-balance {
+  font-size: 1.05rem;
+  font-weight: 700;
+  line-height: 1.3;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.account-main-row2 {
+  display: grid;
+  grid-template-columns: 1fr 2fr;
+  align-items: center;
+  margin-top: 2px;
+}
+.account-main-badge-cell {
+  display: inline-flex;
+  align-items: center;
+}
+.account-main-badge-cell .badge-outline {
+  font-size: 0.7rem;
+  padding: 0 6px;
+  line-height: 1.45;
+}
+.account-main-sub {
+  font-size: 0.7rem;
+  color: #64748b;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+}

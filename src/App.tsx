@@ -3056,10 +3056,10 @@ const isForeignToForeignTransfer = (
                   }
                   return (
                     <div key={physical.id} className="account-group physical-card">
-                      <div className="account-group-main" onClick={() => openDetail(physical.id)}>
-                        <div className="tx-left" style={{ flex: 1 }}>
-                          <div className="tx-title">
-                            <span>{physical.name}</span>
+                      <div className="account-group-main account-main-grid" onClick={() => openDetail(physical.id)}>
+                        <div className="account-main-row1">
+                          <span className="account-main-name">
+                            {physical.name}
                             {physical.isArchived && <span className="badge pending">已封存</span>}
                             {reconDiff !== 0 && (
                               <span
@@ -3071,28 +3071,23 @@ const isForeignToForeignTransfer = (
                                 <WarningIcon />
                               </span>
                             )}
-                          </div>
-                          <div className="currency-badge-row">
-                            <span className="badge badge-outline">{physical.currency}</span>
-                          </div>
-                        </div>
-                        {renderOrderButtons(physical)}
-                        <span style={{ textAlign: 'right' }}>
+                          </span>
                           <span
-                            className={`tx-amount ${signedBalance(physical, actualBalance) < 0 ? 'expense' : 'income'}`}
-                            style={{ display: 'block' }}
+                            className={`account-main-balance ${signedBalance(physical, actualBalance) < 0 ? 'expense' : 'income'}`}
                             title="實際餘額"
                           >
                             {formatMoney(signedBalance(physical, actualBalance), physical.currency)}
                           </span>
-                          <span
-                            className="tx-date-sub"
-                            style={{ display: 'block' }}
-                            title="分帳餘額（分帳＋虛擬）"
-                          >
+                        </div>
+                        <div className="account-main-row2">
+                          <span className="account-main-badge-cell">
+                            <span className="badge badge-outline">{physical.currency}</span>
+                          </span>
+                          <span className="account-main-sub" title="分帳餘額（分帳＋虛擬）">
                             ({formatMoney(signedBalance(physical, recon?.split ?? 0), physical.currency)} + {formatMoney(signedBalance(physical, recon?.virtualTotal ?? 0), physical.currency)} = {formatMoney(signedBalance(physical, allocatedBalance), physical.currency)})
                           </span>
-                        </span>
+                        </div>
+                        {renderOrderButtons(physical)}
                       </div>
                       {(pairs.length > 0 || physical.note) && (
                         <div className="virtual-capsules">
