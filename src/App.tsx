@@ -674,10 +674,8 @@ const isForeignToForeignTransfer = (
     for (const tx of transactions) {
       if (tx.date) set.add(tx.date)
     }
-    for (const inv of cloudInvoices) {
-    }
     return set
-  }, [transactions, cloudInvoices])
+  }, [transactions])
 
   const monthDays = useMemo(() => {
     const [yStr, mStr] = listMonth.split('-')
