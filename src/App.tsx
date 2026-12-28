@@ -2705,10 +2705,14 @@ const isForeignToForeignTransfer = (
           <span>{notice.text}</span>
           <button
             type="button"
-            className="btn btn-outline btn-sm"
+            className="icon-btn"
+            title="關閉"
+            aria-label="關閉提示"
             onClick={() => setNotice(null)}
           >
-            關閉
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
           </button>
         </div>
       )}
