@@ -2970,7 +2970,7 @@ const isForeignToForeignTransfer = (
 
           <section className="card">
             <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-              <div className="segmented segmented-4" style={{ flex: 1 }}>
+              <div className="segmented segmented-4 segmented-buttons" style={{ flex: 1 }}>
                 {(
                   [
                     ['physical', 'asset', '實體資產'],
@@ -3061,7 +3061,7 @@ const isForeignToForeignTransfer = (
                           <div className="tx-title">
                             <span>{physical.name}</span>
                             <span
-                              className={`badge ${
+                              className={`badge badge-outline ${
                                 physical.type === 'liability'
                                   ? physical.currency === 'TWD'
                                     ? 'badge-twd-liability'
@@ -3106,25 +3106,21 @@ const isForeignToForeignTransfer = (
                         </span>
                       </div>
                       {pairs.length > 0 && (
-                        <div className="account-group-children">
+                        <div className="virtual-capsules">
                           {pairs.map((pair) => (
-                            <div
+                            <button
                               key={`${pair.virtualId}::${pair.currency}`}
-                              className="account-sub-row"
+                              type="button"
+                              className="virtual-capsule"
                               onClick={() => openDetail(pair.virtualId)}
                             >
-                              <div className="tx-left" style={{ flex: 1 }}>
-                                <div className="tx-title">
-                                  <span>{accountsById.get(pair.virtualId)?.name || pair.virtualId}</span>
-                                  {accountsById.get(pair.virtualId)?.isArchived && (
-                                    <span className="badge pending">已封存</span>
-                                  )}
-                                </div>
-                              </div>
-                              <span className={`tx-amount ${signedBalance(physical, pair.balance) < 0 ? 'expense' : 'income'}`}>
+                              <span className="virtual-capsule-name">
+                                {accountsById.get(pair.virtualId)?.name || pair.virtualId}
+                              </span>
+                              <span className="virtual-capsule-amount">
                                 {formatMoney(signedBalance(physical, pair.balance), pair.currency)}
                               </span>
-                            </div>
+                            </button>
                           ))}
                         </div>
                       )}
@@ -3228,7 +3224,7 @@ const isForeignToForeignTransfer = (
       {tab === 'categories' && (
         <section className="card">
           <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-            <div className="segmented segmented-2" style={{ flex: 1 }}>
+            <div className="segmented segmented-2 segmented-buttons" style={{ flex: 1 }}>
               <button
                 type="button"
                 className={catManageType === 'expense' ? 'active expense' : ''}

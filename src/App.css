@@ -1410,3 +1410,56 @@ textarea.note-textarea {
   gap: 2px;
   padding: 4px 8px 6px 14px;
 }
+
+/* 虛擬分配膠囊標籤 */
+.virtual-capsules {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 13px 10px;
+}
+.virtual-capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: transparent;
+  color: #94a3b8;
+  font-size: 0.76rem;
+  cursor: pointer;
+}
+.virtual-capsule-amount {
+  font-weight: 600;
+  color: #cbd5e1;
+}
+/* 帳戶/分類 tab：無黑底，按鈕式，選中亮燈、其餘灰色 */
+.segmented-buttons {
+  background: transparent;
+  border: none;
+  padding: 0;
+  gap: 6px;
+}
+.segmented-buttons button {
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: rgba(100, 116, 139, 0.14);
+  color: #94a3b8;
+  border-radius: 999px;
+}
+.segmented-buttons button.active.income {
+  background: rgba(52, 211, 153, 0.22);
+  color: #34d399;
+  box-shadow: inset 0 0 0 1px rgba(52, 211, 153, 0.55), 0 0 8px rgba(52, 211, 153, 0.25);
+}
+.segmented-buttons button.active.expense {
+  background: rgba(251, 113, 133, 0.22);
+  color: #fb7185;
+  box-shadow: inset 0 0 0 1px rgba(251, 113, 133, 0.55), 0 0 8px rgba(251, 113, 133, 0.25);
+}
+/* 幣別 badge：無底色無顏色，只有框線與文字 */
+.badge-outline {
+  background: transparent !important;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  color: #cbd5e1 !important;
+}
