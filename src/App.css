@@ -1380,3 +1380,33 @@ textarea.note-textarea {
   background: rgba(251, 191, 36, 0.16);
   color: #fbbf24;
 }
+
+.segmented-4 {
+  grid-template-columns: repeat(4, 1fr);
+}
+.segmented-4 button {
+  padding: 9px 2px;
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+/* 虛擬分配列降噪：不用亮色邊框與亮底，文字與金額弱化，讓實體帳戶成為視覺主體 */
+.account-sub-row {
+  border-left: 2px solid rgba(148, 163, 184, 0.25);
+  background: transparent;
+  padding: 5px 10px;
+}
+.account-sub-row .tx-title {
+  font-size: 0.82rem;
+  font-weight: 400;
+  color: #94a3b8;
+}
+.account-sub-row .tx-amount {
+  font-size: 0.85rem;
+  font-weight: 500;
+  opacity: 0.75;
+}
+.account-group-children {
+  background: rgba(7, 11, 20, 0.25);
+  gap: 2px;
+  padding: 4px 8px 6px 14px;
+}

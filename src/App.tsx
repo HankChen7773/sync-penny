@@ -336,6 +336,7 @@ function App() {
 
   // Account edit & new account form state
   const [accViewType, setAccViewType] = useState<AccountType>('asset')
+  const [accViewKind, setAccViewKind] = useState<'physical' | 'virtual'>('physical')
   const [accOrderMode, setAccOrderMode] = useState(false)
   const [catOrderMode, setCatOrderMode] = useState(false)
   const dragRef = useRef<{ kind: 'account' | 'category'; id: string; startY: number; rowHeight: number; moved: boolean } | null>(null)
@@ -2969,21 +2970,33 @@ const isForeignToForeignTransfer = (
 
           <section className="card">
             <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-              <div className="segmented segmented-2" style={{ flex: 1 }}>
-                <button
-                  type="button"
-                  className={accViewType === 'asset' ? 'active income' : ''}
-                  onClick={() => setAccViewType('asset')}
-                >
-                  資產
-                </button>
-                <button
-                  type="button"
-                  className={accViewType === 'liability' ? 'active expense' : ''}
-                  onClick={() => setAccViewType('liability')}
-                >
-                  負債
-                </button>
+              <div className="segmented segmented-4" style={{ flex: 1 }}>
+                {(
+                  [
+                    ['physical', 'asset', '實體資產'],
+                    ['virtual', 'asset', '虛擬資產'],
+                    ['physical', 'liability', '實體負債'],
+                    ['virtual', 'liability', '虛擬負債'],
+                  ] as const
+                ).map(([kind, type, label]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    className={
+                      accViewKind === kind && accViewType === type
+                        ? type === 'asset'
+                          ? 'active income'
+                          : 'active expense'
+                        : ''
+                    }
+                    onClick={() => {
+                      setAccViewKind(kind)
+                      setAccViewType(type)
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
               <button
                 type="button"
@@ -3002,6 +3015,7 @@ const isForeignToForeignTransfer = (
                 onClick={() => {
                   resetAddAccountForm()
                   setAccType(accViewType)
+                  setAccKind(accViewKind)
                   setShowAddAccountModal(true)
                 }}
               >
@@ -3009,7 +3023,7 @@ const isForeignToForeignTransfer = (
               </button>
             </div>
 
-            {accounts.filter((acc) => acc.kind === 'physical' && acc.type === accViewType).length === 0 ? (
+            {accViewKind === 'virtual' ? null : accounts.filter((acc) => acc.kind === 'physical' && acc.type === accViewType).length === 0 ? (
               <p className="helper">
                 目前還沒有{ACCOUNT_TYPE_LABELS[accViewType]}實體帳戶，點擊右上方 + 建立。
               </p>
@@ -3057,7 +3071,7 @@ const isForeignToForeignTransfer = (
                                     : 'badge-fx-asset'
                               }`}
                             >
-                              {physical.currency} {ACCOUNT_TYPE_LABELS[physical.type]}
+                              {physical.currency}
                             </span>
                             {physical.isArchived && <span className="badge pending">已封存</span>}
                             {reconDiff !== 0 && (
@@ -3080,19 +3094,7 @@ const isForeignToForeignTransfer = (
                             style={{ display: 'block' }}
                             title="實際餘額"
                           >
-                            {physical.currency !== 'TWD'
-                              ? `(${formatMoney(signedBalance(physical, actualBalance), physical.currency)}/${formatMoney(
-                                  transactions
-                                    .filter(
-                                      (tx) =>
-                                        tx.type === 'transfer' &&
-                                        tx.toAccountId === physical.id &&
-                                        (tx.currency || 'TWD') === 'TWD',
-                                    )
-                                    .reduce((sum, tx) => sum + tx.amount, 0),
-                                  'TWD',
-                                )})`
-                              : formatMoney(signedBalance(physical, actualBalance), physical.currency)}
+                            {formatMoney(signedBalance(physical, actualBalance), physical.currency)}
                           </span>
                           <span
                             className="tx-date-sub"
@@ -3133,6 +3135,7 @@ const isForeignToForeignTransfer = (
             )}
           </section>
 
+          {accViewKind === 'virtual' && (
           <section className="card">
             <h2 className="card-title">{ACCOUNT_TYPE_LABELS[accViewType]}虛擬帳戶（跨實體帳戶總額）</h2>
             {(() => {
@@ -3218,6 +3221,7 @@ const isForeignToForeignTransfer = (
               )
             })()}
           </section>
+          )}
         </>
       )}
 
@@ -3828,6 +3832,27 @@ const isForeignToForeignTransfer = (
                       <>
                         <span className="subtitle-badge">實際 <strong>{formatMoney(signedBalance(acc, actual), acc.currency)}</strong></span>
                         <span className="subtitle-badge">分帳 <strong>{formatMoney(signedBalance(acc, allocated), acc.currency)}</strong> = {formatMoney(signedBalance(acc, recon?.split ?? 0), acc.currency)} + {formatMoney(signedBalance(acc, recon?.virtualTotal ?? 0), acc.currency)}</span>
+                        {acc.currency !== 'TWD' && (
+                          <span className="subtitle-badge">
+                            成本{' '}
+                            <strong>
+                              {formatMoney(
+                                transactions.reduce((sum, tx) => {
+                                  if (tx.type !== 'transfer') return sum
+                                  if (tx.toAccountId === acc.id && (tx.currency || 'TWD') === 'TWD')
+                                    return sum + tx.amount
+                                  if (
+                                    tx.accountId === acc.id &&
+                                    accountsById.get(tx.toAccountId || '')?.currency === 'TWD'
+                                  )
+                                    return sum - tx.amount * (tx.exchangeRate && tx.exchangeRate > 0 ? tx.exchangeRate : 1)
+                                  return sum
+                                }, 0),
+                                'TWD',
+                              )}
+                            </strong>
+                          </span>
+                        )}
                       </>
                     )
                   })()
