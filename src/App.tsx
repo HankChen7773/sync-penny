@@ -2367,7 +2367,7 @@ const isForeignToForeignTransfer = (
       e.stopPropagation()
       e.preventDefault()
       const row = (e.currentTarget as HTMLElement).closest(
-        '.account-group-main, .cat-row, .tx-item',
+        '.account-group, .cat-row, .tx-item',
       ) as HTMLElement | null
       dragRef.current = {
         kind,
