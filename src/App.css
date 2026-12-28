@@ -1752,3 +1752,7 @@ button, .badge, .virtual-capsule, .subtitle-badge, .icon-btn, .segmented button 
   background: rgba(7, 11, 20, 0.35);
   line-height: 1.5;
 }
+
+.tx-card-body .tx-meta {
+  background: transparent;
+}
