@@ -1479,11 +1479,11 @@ textarea.note-textarea {
 .physical-card .account-group-main {
   padding: 14px 14px 10px;
 }
-.physical-card .tx-title {
+.physical-card .account-group-main .tx-title {
   font-size: 1.05rem;
   font-weight: 700;
 }
-.physical-card .tx-amount {
+.physical-card .account-group-main .tx-amount {
   font-size: 1.12rem;
   font-weight: 700;
 }
@@ -1530,4 +1530,16 @@ textarea.note-textarea {
   font-size: 0.35rem;
   padding: 0 3px;
   line-height: 1.45;
+}
+
+/* 虛擬卡片內的實體分配列：小字弱化，不與卡片主標同級 */
+.physical-card .account-sub-row .tx-title {
+  font-size: 0.82rem;
+  font-weight: 400;
+  color: #94a3b8;
+}
+.physical-card .account-sub-row .tx-amount {
+  font-size: 0.85rem;
+  font-weight: 500;
+  opacity: 0.75;
 }
