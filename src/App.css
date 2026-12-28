@@ -1543,3 +1543,25 @@ textarea.note-textarea {
   font-weight: 500;
   opacity: 0.75;
 }
+
+/* 幣別 badge：0.7rem 再縮小 30% */
+.currency-badge-row .badge-outline {
+  font-size: 0.49rem;
+  padding: 0 4px;
+}
+/* 備註膠囊去外框，避免誤會可點擊 */
+.note-capsule {
+  border: none;
+  background: transparent;
+  padding-left: 2px;
+}
+/* 卡片主列頂部對齊：帳戶名稱與右邊餘額同高 */
+.physical-card .account-group-main {
+  align-items: flex-start;
+}
+.physical-card .account-group-main .tx-amount {
+  line-height: 1.25;
+}
+.physical-card .account-group-main .tx-title {
+  line-height: 1.25;
+}
