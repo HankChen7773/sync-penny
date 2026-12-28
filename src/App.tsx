@@ -3131,7 +3131,6 @@ const isForeignToForeignTransfer = (
 
           {accViewKind === 'virtual' && (
           <section className="card">
-            <h2 className="card-title">{ACCOUNT_TYPE_LABELS[accViewType]}虛擬帳戶（跨實體帳戶總額）</h2>
             {(() => {
               const virtuals = sortAccountsForDisplay(accounts.filter((a) => a.kind === 'virtual' && a.type === accViewType))
               if (virtuals.length === 0)
