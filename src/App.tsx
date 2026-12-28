@@ -3055,6 +3055,7 @@ const isForeignToForeignTransfer = (
                       <div className="account-group-main account-main-grid" onClick={() => openDetail(physical.id)}>
                         <div className="account-main-row1">
                           <span className="account-main-name">
+                            {renderOrderButtons(physical)}
                             {physical.name}
                             {physical.isArchived && <span className="badge pending">已封存</span>}
                             {reconDiff !== 0 && (
@@ -3083,7 +3084,6 @@ const isForeignToForeignTransfer = (
                             ({formatMoney(signedBalance(physical, recon?.split ?? 0), physical.currency)} + {formatMoney(signedBalance(physical, recon?.virtualTotal ?? 0), physical.currency)} = {formatMoney(signedBalance(physical, allocatedBalance), physical.currency)})
                           </span>
                         </div>
-                        {renderOrderButtons(physical)}
                       </div>
                       {(pairs.length > 0 || physical.note) && (
                         <div className="virtual-capsules">
@@ -3144,12 +3144,12 @@ const isForeignToForeignTransfer = (
                         <div className="account-group-main" onClick={() => openDetail(virtual.id)}>
                           <div className="tx-left" style={{ flex: 1 }}>
                             <div className="tx-title">
+                              {renderOrderButtons(virtual)}
                               <span>{virtual.name}</span>
                               {virtual.isArchived && <span className="badge pending">已封存</span>}
                             </div>
                             {virtual.note && <div className="tx-meta">{virtual.note}</div>}
                           </div>
-                          {renderOrderButtons(virtual)}
                           <span style={{ textAlign: 'right' }}>
                             {currencies.length === 0 ? (
                               <span className="tx-amount income">{formatMoney(0, 'TWD')}</span>
