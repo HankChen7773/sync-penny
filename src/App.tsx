@@ -2964,7 +2964,7 @@ const isForeignToForeignTransfer = (
             </div>
           )}
 
-          <section className="card">
+          <section className={`card${accOrderMode ? ' acc-order-mode' : ''}`}>
             <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
               <div className="segmented segmented-4 segmented-buttons" style={{ flex: 1 }}>
                 {(
@@ -3121,7 +3121,7 @@ const isForeignToForeignTransfer = (
           </section>
 
           {accViewKind === 'virtual' && (
-          <section className="card">
+          <section className={`card${accOrderMode ? ' acc-order-mode' : ''}`}>
             {(() => {
               const virtuals = sortAccountsForDisplay(accounts.filter((a) => a.kind === 'virtual' && a.type === accViewType))
               if (virtuals.length === 0)

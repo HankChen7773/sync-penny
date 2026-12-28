@@ -1686,3 +1686,11 @@ button, .badge, .virtual-capsule, .subtitle-badge, .icon-btn, .segmented button 
 .cw-day-cell.active .cw-day-week {
   color: #ffffff;
 }
+
+/* 排序模式：只顯示標題＋餘額一行 */
+.acc-order-mode .virtual-capsules,
+.acc-order-mode .account-main-row2,
+.acc-order-mode .account-group-children,
+.acc-order-mode .account-group-main .tx-meta {
+  display: none;
+}
