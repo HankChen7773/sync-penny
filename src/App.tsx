@@ -3156,11 +3156,7 @@ const isForeignToForeignTransfer = (
                               <span>{virtual.name}</span>
                               {virtual.isArchived && <span className="badge pending">已封存</span>}
                             </div>
-                            <div className="tx-meta">
-                              {pairs.length > 0
-                                ? `分布於 ${pairs.length} 個實體帳戶${virtual.note ? ` · ${virtual.note}` : ''}`
-                                : `尚無交易標籤${virtual.note ? ` · ${virtual.note}` : ''}`}
-                            </div>
+                            {virtual.note && <div className="tx-meta">{virtual.note}</div>}
                           </div>
                           {renderOrderButtons(virtual)}
                           <span style={{ textAlign: 'right' }}>
