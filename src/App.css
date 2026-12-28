@@ -1740,3 +1740,15 @@ button, .badge, .virtual-capsule, .subtitle-badge, .icon-btn, .segmented button 
 .tx-card-head .tx-amount {
   flex: 0 0 auto;
 }
+
+/* 交易卡片內層資訊標籤樣式 */
+.tx-card-body .tx-meta {
+  align-self: flex-start;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 3px 8px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 8px;
+  background: rgba(7, 11, 20, 0.35);
+  line-height: 1.5;
+}
