@@ -675,7 +675,6 @@ const isForeignToForeignTransfer = (
       if (tx.date) set.add(tx.date)
     }
     for (const inv of cloudInvoices) {
-      if (!inv.posted && inv.date) set.add(inv.date)
     }
     return set
   }, [transactions, cloudInvoices])
@@ -2807,12 +2806,11 @@ const isForeignToForeignTransfer = (
                   key={d.dateStr}
                   ref={isTodayCell ? todayDayBtnRef : undefined}
                   type="button"
-                  className={`cw-day-cell ${isActive ? 'active' : ''}`}
+                  className={`cw-day-cell ${isActive ? 'active' : ''} ${d.hasTx ? 'has-tx' : 'no-tx'}`}
                   onClick={() => setListFilterDate(isActive ? '' : d.dateStr)}
                 >
                   <span className="cw-day-week">{d.weekday}</span>
                   <span className="cw-day-num">{d.dayNum}</span>
-                  <span className={`cw-day-dot ${d.hasTx ? '' : 'empty'}`} />
                 </button>
               )
             })}

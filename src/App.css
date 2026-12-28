@@ -1646,3 +1646,19 @@ button, .badge, .virtual-capsule, .subtitle-badge, .icon-btn, .segmented button 
 .account-main-badge-cell .badge-outline {
   border-radius: 3px;
 }
+
+/* 日期捲軸：有紀錄亮色、沒登記灰色（未入帳雲端發票不算） */
+.cw-day-cell.has-tx .cw-day-num {
+  color: #f8fafc;
+}
+.cw-day-cell.has-tx .cw-day-week {
+  color: #cbd5e1;
+}
+.cw-day-cell.no-tx .cw-day-num,
+.cw-day-cell.no-tx .cw-day-week {
+  color: #475569;
+}
+.cw-day-cell.active .cw-day-num,
+.cw-day-cell.active .cw-day-week {
+  color: #ffffff;
+}
