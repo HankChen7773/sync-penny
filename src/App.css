@@ -1756,3 +1756,10 @@ button, .badge, .virtual-capsule, .subtitle-badge, .icon-btn, .segmented button 
 .tx-card-body .tx-meta {
   background: transparent;
 }
+
+/* 固定排程標題列貼齊清單最頂部，不露出後面清單 */
+.recurring-sticky-header {
+  top: -18px;
+  margin: -18px -16px 0;
+  padding: 18px 16px 8px;
+}
