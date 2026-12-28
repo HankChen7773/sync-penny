@@ -1674,3 +1674,15 @@ button, .badge, .virtual-capsule, .subtitle-badge, .icon-btn, .segmented button 
   font-size: 1.35rem;
   line-height: 1;
 }
+
+/* 有登記日期亮綠色系 */
+.cw-day-cell.has-tx .cw-day-num {
+  color: #34d399;
+}
+.cw-day-cell.has-tx .cw-day-week {
+  color: #6ee7b7;
+}
+.cw-day-cell.active .cw-day-num,
+.cw-day-cell.active .cw-day-week {
+  color: #ffffff;
+}
