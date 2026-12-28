@@ -1614,3 +1614,13 @@ textarea.note-textarea {
   font-variant-numeric: tabular-nums;
   line-height: 1.45;
 }
+
+.account-main-badge-cell .badge-outline {
+  height: 11.2px;
+  line-height: 11.2px;
+  font-size: 0.49rem;
+  padding: 0 4px;
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+}
