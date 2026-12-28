@@ -1722,3 +1722,21 @@ button, .badge, .virtual-capsule, .subtitle-badge, .icon-btn, .segmented button 
   word-break: break-word;
   line-height: 1.55;
 }
+
+/* 交易卡片：標題與價格同列，內層資訊全寬到最右邊才換行 */
+.tx-card-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.tx-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.tx-card-head .tx-amount {
+  flex: 0 0 auto;
+}

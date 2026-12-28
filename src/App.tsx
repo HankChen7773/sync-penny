@@ -2879,17 +2879,23 @@ const isForeignToForeignTransfer = (
                         className="tx-item tx-item-clickable"
                         onClick={() => openEditTransactionModal(tx)}
                       >
-                        <div className="tx-left">
-                          <div className="tx-title">
-                            <span>{tx.category}</span>
-                            {tx.type !== 'transfer' && (
-                              <span className="tx-account-tag">({accountLabel})</span>
-                            )}
-                            {tx.id.startsWith('CLOUDINV::') ? (
-                              <span className="badge pending">雲端發票未入帳</span>
-                            ) : (
-                              !tx.synced && <span className="badge pending">待同步</span>
-                            )}
+                        <div className="tx-card-body">
+                          <div className="tx-card-head">
+                            <div className="tx-title">
+                              <span>{tx.category}</span>
+                              {tx.type !== 'transfer' && (
+                                <span className="tx-account-tag">({accountLabel})</span>
+                              )}
+                              {tx.id.startsWith('CLOUDINV::') ? (
+                                <span className="badge pending">雲端發票未入帳</span>
+                              ) : (
+                                !tx.synced && <span className="badge pending">待同步</span>
+                              )}
+                            </div>
+                            <span className={`tx-amount ${tx.type}`}>
+                              {tx.type === 'expense' ? '-' : tx.type === 'income' ? '+' : '⇄ '}
+                              {formatMoney(tx.amount, txCurrency(tx, accountsById))}
+                            </span>
                           </div>
                           {tx.type === 'transfer' && (
                             <>
@@ -2912,12 +2918,6 @@ const isForeignToForeignTransfer = (
                             </>
                           )}
                           {tx.note && <div className="tx-meta tx-note-full">{tx.note}</div>}
-                        </div>
-                        <div className="tx-right">
-                          <span className={`tx-amount ${tx.type}`}>
-                            {tx.type === 'expense' ? '-' : tx.type === 'income' ? '+' : '⇄ '}
-                            {formatMoney(tx.amount, txCurrency(tx, accountsById))}
-                          </span>
                         </div>
                       </div>
                     )
