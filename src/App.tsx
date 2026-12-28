@@ -349,6 +349,7 @@ function App() {
   const [editingAccId, setEditingAccId] = useState<string | null>(null)
   const [editingAccName, setEditingAccName] = useState('')
   const [editingAccNote, setEditingAccNote] = useState('')
+  const [editingAccInitial, setEditingAccInitial] = useState('')
 
   // Category management state
   const [catManageType, setCatManageType] = useState<TransactionType>('expense')
@@ -2433,7 +2434,17 @@ function App() {
       showNotice({ kind: 'error', text: '帳戶名稱不能為空' })
       return
     }
-    if (trimmed === target.name && trimmedNote === (target.note || '')) {
+    const nextInitial =
+      target.kind === 'physical' ? Number(editingAccInitial) : target.initialBalance
+    if (target.kind === 'physical' && !Number.isFinite(nextInitial)) {
+      showNotice({ kind: 'error', text: '起始金額必須是數字' })
+      return
+    }
+    if (
+      trimmed === target.name &&
+      trimmedNote === (target.note || '') &&
+      nextInitial === target.initialBalance
+    ) {
       setEditingAccId(null)
       return
     }
@@ -2452,7 +2463,7 @@ function App() {
     }
 
     const nextAccounts = accounts.map((a) =>
-      a.id === target.id ? { ...a, name: trimmed, note: trimmedNote } : a,
+      a.id === target.id ? { ...a, name: trimmed, note: trimmedNote, initialBalance: nextInitial } : a,
     )
     updateAccounts(nextAccounts)
     setEditingAccId(null)
@@ -3584,6 +3595,7 @@ function App() {
                     setEditingAccId(selectedAccountDetails.account.id)
                     setEditingAccName(selectedAccountDetails.account.name)
                     setEditingAccNote(selectedAccountDetails.account.note || '')
+                    setEditingAccInitial(String(selectedAccountDetails.account.initialBalance ?? 0))
                   }}
                 >
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -3641,6 +3653,20 @@ function App() {
                     onChange={(e) => setEditingAccName(e.target.value)}
                   />
                 </div>
+                {selectedAccountDetails.account.kind === 'physical' && (
+                  <div className="field">
+                    <label htmlFor="edit-acc-initial">起始金額</label>
+                    <input
+                      id="edit-acc-initial"
+                      className="input"
+                      type="number"
+                      inputMode="decimal"
+                      step="any"
+                      value={editingAccInitial}
+                      onChange={(e) => setEditingAccInitial(e.target.value)}
+                    />
+                  </div>
+                )}
                 <div className="field">
                   <label htmlFor="edit-acc-note">備註</label>
                   <textarea
@@ -3655,14 +3681,14 @@ function App() {
                 <p className="helper">
                   {selectedAccountDetails.account.kind === 'virtual'
                     ? '虛擬帳戶 · 與實體帳戶無從屬關係，依交易標籤統計 · 幣別繼承各筆交易的實體帳戶 · 起始金額固定為零'
-                    : `實體帳戶 · 幣別：${selectedAccountDetails.account.currency || 'TWD'} · 起始金額：${formatMoney(selectedAccountDetails.account.initialBalance, selectedAccountDetails.account.currency)}（建立後不可變更）`}
+                    : `實體帳戶 · 幣別：${selectedAccountDetails.account.currency || 'TWD'} · 起始金額可於上方欄位修改，修改後餘額與分帳同步重算`}
                 </p>
                 <div className="row-2">
                   <button
                     type="button"
                     className="btn btn-secondary"
                     onClick={() =>
-                      confirmDiscardAndClose('編輯帳戶', () => setEditingAccId(null), editingAccName !== selectedAccountDetails.account.name || editingAccNote !== (selectedAccountDetails.account.note || ''))
+                      confirmDiscardAndClose('編輯帳戶', () => setEditingAccId(null), editingAccName !== selectedAccountDetails.account.name || editingAccNote !== (selectedAccountDetails.account.note || '') || (selectedAccountDetails.account.kind === 'physical' && Number(editingAccInitial) !== selectedAccountDetails.account.initialBalance))
                     }
                   >
                     取消
