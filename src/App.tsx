@@ -1006,7 +1006,7 @@ const isForeignToForeignTransfer = (
         if (!rule.isActive) continue
         if (!rule.dayOfMonth) continue
         if (rule.amount <= 0 || !rule.accountId) continue
-        if (rule.txType === 'transfer' && (!rule.toAccountId || rule.toAccountId === rule.accountId)) {
+        if (rule.txType === 'transfer' && (!rule.toAccountId || (rule.toAccountId === rule.accountId && (rule.toVirtualAccountId || '') === (rule.virtualAccountId || '')))) {
           continue
         }
         if (rule.lastPostedMonth === currentMonth) continue
@@ -1687,7 +1687,7 @@ const isForeignToForeignTransfer = (
       showNotice({ kind: 'error', text: '此規則金額或帳戶無效，請先編輯修正' })
       return
     }
-    if (rule.txType === 'transfer' && (!rule.toAccountId || rule.toAccountId === rule.accountId)) {
+    if (rule.txType === 'transfer' && (!rule.toAccountId || (rule.toAccountId === rule.accountId && (rule.toVirtualAccountId || '') === (rule.virtualAccountId || '')))) {
       showNotice({ kind: 'error', text: '此轉帳規則的轉入帳戶無效，請先編輯修正' })
       return
     }
