@@ -3060,19 +3060,6 @@ const isForeignToForeignTransfer = (
                         <div className="tx-left" style={{ flex: 1 }}>
                           <div className="tx-title">
                             <span>{physical.name}</span>
-                            <span
-                              className={`badge badge-outline ${
-                                physical.type === 'liability'
-                                  ? physical.currency === 'TWD'
-                                    ? 'badge-twd-liability'
-                                    : 'badge-fx-liability'
-                                  : physical.currency === 'TWD'
-                                    ? 'synced'
-                                    : 'badge-fx-asset'
-                              }`}
-                            >
-                              {physical.currency}
-                            </span>
                             {physical.isArchived && <span className="badge pending">已封存</span>}
                             {reconDiff !== 0 && (
                               <span
@@ -3084,6 +3071,9 @@ const isForeignToForeignTransfer = (
                                 <WarningIcon />
                               </span>
                             )}
+                          </div>
+                          <div className="currency-badge-row">
+                            <span className="badge badge-outline">{physical.currency}</span>
                           </div>
                         </div>
                         {renderOrderButtons(physical)}
@@ -3104,10 +3094,7 @@ const isForeignToForeignTransfer = (
                           </span>
                         </span>
                       </div>
-                      {physical.note && (
-                        <div className="account-note-block">{physical.note}</div>
-                      )}
-                      {pairs.length > 0 && (
+                      {(pairs.length > 0 || physical.note) && (
                         <div className="virtual-capsules">
                           {pairs.map((pair) => (
                             <button
@@ -3124,6 +3111,15 @@ const isForeignToForeignTransfer = (
                               </span>
                             </button>
                           ))}
+                          {physical.note && (
+                            <span className="virtual-capsule note-capsule">
+                              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flex: '0 0 auto', marginTop: '2px' }}>
+                                <path d="M12 20h9" />
+                                <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                              </svg>
+                              <span className="note-capsule-text">{physical.note}</span>
+                            </span>
+                          )}
                         </div>
                       )}
                     </div>
@@ -3154,7 +3150,7 @@ const isForeignToForeignTransfer = (
                     )
                     const currencies = Array.from(new Set(pairs.map((pair) => pair.currency)))
                     return (
-                      <div key={virtual.id} className="account-group">
+                      <div key={virtual.id} className="account-group physical-card">
                         <div className="account-group-main" onClick={() => openDetail(virtual.id)}>
                           <div className="tx-left" style={{ flex: 1 }}>
                             <div className="tx-title">

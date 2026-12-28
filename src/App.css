@@ -1499,3 +1499,29 @@ textarea.note-textarea {
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* 幣別 badge 在標題下一行，大小對齊餘額副標文字（0.7rem） */
+.currency-badge-row {
+  margin-top: 3px;
+  line-height: 1;
+}
+.currency-badge-row .badge-outline {
+  font-size: 0.7rem;
+  padding: 0 6px;
+  line-height: 1.45;
+  display: inline-block;
+}
+/* 備註膠囊：接在最後一個膠囊後換行，完整內容 */
+.note-capsule {
+  flex-basis: 100%;
+  align-items: flex-start;
+  border-radius: 12px;
+  padding: 5px 10px;
+  cursor: default;
+}
+.note-capsule-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.55;
+  color: #cbd5e1;
+}
