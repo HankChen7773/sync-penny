@@ -1694,3 +1694,10 @@ button, .badge, .virtual-capsule, .subtitle-badge, .icon-btn, .segmented button 
 .acc-order-mode .account-group-main .tx-meta {
   display: none;
 }
+
+.account-main-balance.income {
+  color: #34d399;
+}
+.account-main-balance.expense {
+  color: #fb7185;
+}
