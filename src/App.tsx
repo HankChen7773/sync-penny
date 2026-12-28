@@ -5276,16 +5276,14 @@ const isForeignToForeignTransfer = (
             </div>
 
             {showAddRecurringForm && (
+              <div className="modal-backdrop" role="dialog" aria-modal="true" style={{ zIndex: 80 }}>
+                <div className="sheet-modal detail-sheet-modal">
               <form
                 onSubmit={handleSaveRecurringRule}
                 style={{
                   display: 'flex',
                   flexDirection: 'column',
                   gap: '10px',
-                  padding: '12px',
-                  borderRadius: '14px',
-                  background: 'rgba(255, 255, 255, 0.03)',
-                  border: '1px solid var(--border)',
                 }}
               >
                 <div style={{ fontSize: '0.84rem', fontWeight: 700, color: '#cbd5e1' }}>
@@ -5451,6 +5449,8 @@ const isForeignToForeignTransfer = (
                   </button>
                 </div>
               </form>
+                </div>
+              </div>
             )}
 
             {recurringRules.length === 0 ? (
@@ -5479,11 +5479,7 @@ const isForeignToForeignTransfer = (
                           <span className="tx-account-tag">({accountLabel})</span>
                         </div>
                         <div className="tx-meta">
-                          {rule.txType === 'transfer'
-                            ? `匯率 1 ${accountsById.get(rule.accountId)?.currency || 'TWD'} = ${rule.exchangeRate && rule.exchangeRate > 0 ? rule.exchangeRate : 1} ${accountsById.get(rule.toAccountId || '')?.currency || ''} · `
-                            : ''}
-                          {rule.dayOfMonth ? `每月 ${rule.dayOfMonth} 日` : '手動觸發'}
-                          {rule.note ? ` · ${rule.note}` : ''}
+                          {rule.dayOfMonth ? `排程日期：每月 ${rule.dayOfMonth} 日` : '排程日期：手動觸發'}
                           {rule.lastPostedMonth ? ` · 上次入帳 ${rule.lastPostedMonth}` : ' · 尚未入帳'}
                         </div>
                       </div>
