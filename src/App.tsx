@@ -2882,17 +2882,18 @@ const isForeignToForeignTransfer = (
                         <div className="tx-left">
                           <div className="tx-title">
                             <span>{tx.category}</span>
-                            <span className="tx-account-tag">({accountLabel})</span>
+                            {tx.type !== 'transfer' && (
+                              <span className="tx-account-tag">({accountLabel})</span>
+                            )}
                             {tx.id.startsWith('CLOUDINV::') ? (
                               <span className="badge pending">雲端發票未入帳</span>
                             ) : (
                               !tx.synced && <span className="badge pending">待同步</span>
                             )}
                           </div>
-                          {tx.note && <div className="tx-meta">{tx.note}</div>}
                           {tx.type === 'transfer' && (
                             <div className="tx-meta">
-                              匯率 1 {txCurrency(tx, accountsById)} ={' '}
+                              ({accountLabel}) · 匯率 1 {txCurrency(tx, accountsById)} ={' '}
                               {tx.exchangeRate && tx.exchangeRate > 0 ? tx.exchangeRate : 1}{' '}
                               {tx.toCurrency || accountsById.get(tx.toAccountId || '')?.currency || ''}
                               {' · 轉入 '}
@@ -2903,6 +2904,7 @@ const isForeignToForeignTransfer = (
                               )}
                             </div>
                           )}
+                          {tx.note && <div className="tx-meta tx-note-full">{tx.note}</div>}
                         </div>
                         <div className="tx-right">
                           <span className={`tx-amount ${tx.type}`}>
@@ -5195,7 +5197,7 @@ const isForeignToForeignTransfer = (
           aria-modal="true"
         >
           <div className="sheet-modal">
-            <div className="sheet-header">
+            <div className="sheet-header recurring-sticky-header">
               <h2 className="card-title">固定收支排程</h2>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                 {!showAddRecurringForm && (
@@ -5483,7 +5485,7 @@ const isForeignToForeignTransfer = (
                           <span className="tx-account-tag">({accountLabel})</span>
                         </div>
                         <div className="tx-meta">
-                          {rule.dayOfMonth ? `排程日期：每月 ${rule.dayOfMonth} 日` : '排程日期：手動觸發'}
+                          {rule.dayOfMonth ? `每月 ${rule.dayOfMonth} 日` : '手動觸發'}
                           {rule.lastPostedMonth ? ` · 上次入帳 ${rule.lastPostedMonth}` : ' · 尚未入帳'}
                         </div>
                       </div>
