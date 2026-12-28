@@ -4838,7 +4838,7 @@ const isForeignToForeignTransfer = (
               <button
                 type="button"
                 className="btn btn-primary"
-                style={{ flex: 1, height: '32px', padding: '0 16px' }}
+                style={{ flex: 1, height: '32px', padding: '0 16px', borderRadius: '8px' }}
                 disabled={busy || !config.clientId.trim()}
                 onClick={handleGoogleSignIn}
               >

@@ -1662,3 +1662,15 @@ button, .badge, .virtual-capsule, .subtitle-badge, .icon-btn, .segmented button 
 .cw-day-cell.active .cw-day-week {
   color: #ffffff;
 }
+
+/* 月份箭頭按鈕：正方形、箭頭置中 */
+.month-arrow-btn {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.35rem;
+  line-height: 1;
+}
