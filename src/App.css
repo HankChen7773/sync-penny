@@ -1367,3 +1367,16 @@ textarea.note-textarea {
 .detail-subtitle[style*="flex-end"] {
   margin: 0 0 0.5px;
 }
+
+.badge-fx-asset {
+  background: rgba(96, 165, 250, 0.16);
+  color: #60a5fa;
+}
+.badge-twd-liability {
+  background: rgba(248, 113, 113, 0.16);
+  color: #f87171;
+}
+.badge-fx-liability {
+  background: rgba(251, 191, 36, 0.16);
+  color: #fbbf24;
+}

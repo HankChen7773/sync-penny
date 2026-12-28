@@ -389,6 +389,17 @@ function App() {
   const physicalAccounts = [...parentAccounts].sort((a, b) => (a.sortOrder ?? Number.MAX_SAFE_INTEGER) - (b.sortOrder ?? Number.MAX_SAFE_INTEGER))
   const virtualAccounts = activeAccounts.filter((a) => a.kind === 'virtual').sort((a, b) => (a.sortOrder ?? Number.MAX_SAFE_INTEGER) - (b.sortOrder ?? Number.MAX_SAFE_INTEGER))
   /** 負債帳戶為扣項：餘額正數代表欠款，顯示與彙總時取負 */
+const isForeignToForeignTransfer = (
+  accounts: Account[],
+  fromId: string,
+  toId: string,
+): boolean => {
+  const from = accounts.find((a) => a.id === fromId)
+  const to = accounts.find((a) => a.id === toId)
+  if (!from || !to) return false
+  return (from.currency || 'TWD') !== 'TWD' && (to.currency || 'TWD') !== 'TWD'
+}
+
   const signedBalance = (acc: Account | undefined, bal: number) =>
     acc?.type === 'liability' ? -bal : bal
   /** 虛擬帳戶分資產/負債，不能橫跨正負項：依實體帳戶的正負項過濾 */
@@ -1564,6 +1575,10 @@ function App() {
         showNotice({ kind: 'error', text: '轉出與轉入的實體+虛擬帳戶不能完全相同' })
         return
       }
+      if (isForeignToForeignTransfer(accounts, sourceAccId, recToAccountId)) {
+        showNotice({ kind: 'error', text: '外幣帳戶之間不得直接互轉，請先轉回台幣帳戶再轉入其他幣別' })
+        return
+      }
     }
     let parsedRecRate = 1
     if (recTxType === 'transfer') {
@@ -1908,6 +1923,10 @@ function App() {
         showNotice({ kind: 'error', text: '轉出與轉入的實體+虛擬帳戶不能完全相同' })
         return
       }
+      if (isForeignToForeignTransfer(accounts, sourceAccountId, toAccountId)) {
+        showNotice({ kind: 'error', text: '外幣帳戶之間不得直接互轉，請先轉回台幣帳戶再轉入其他幣別' })
+        return
+      }
       if (feeInput.trim()) {
         parsedFee = Number(feeInput)
         if (!Number.isFinite(parsedFee) || parsedFee < 0) {
@@ -2128,6 +2147,10 @@ function App() {
       }
       if (editTxAccountId === editTxToAccountId && editTxVirtualAccountId === editTxToVirtualAccountId) {
         showNotice({ kind: 'error', text: '轉出帳戶與轉入帳戶不能相同' })
+        return
+      }
+      if (isForeignToForeignTransfer(accounts, editTxAccountId, editTxToAccountId)) {
+        showNotice({ kind: 'error', text: '外幣帳戶之間不得直接互轉，請先轉回台幣帳戶再轉入其他幣別' })
         return
       }
       parsedEditRate = Number(editTxExchangeRate)
@@ -3023,8 +3046,18 @@ function App() {
                         <div className="tx-left" style={{ flex: 1 }}>
                           <div className="tx-title">
                             <span>{physical.name}</span>
-                            <span className={`badge ${physical.type === 'liability' ? 'pending' : 'synced'}`}>
-                              {ACCOUNT_TYPE_LABELS[physical.type]}
+                            <span
+                              className={`badge ${
+                                physical.type === 'liability'
+                                  ? physical.currency === 'TWD'
+                                    ? 'badge-twd-liability'
+                                    : 'badge-fx-liability'
+                                  : physical.currency === 'TWD'
+                                    ? 'synced'
+                                    : 'badge-fx-asset'
+                              }`}
+                            >
+                              {physical.currency} {ACCOUNT_TYPE_LABELS[physical.type]}
                             </span>
                             {physical.isArchived && <span className="badge pending">已封存</span>}
                             {reconDiff !== 0 && (
@@ -3038,10 +3071,7 @@ function App() {
                               </span>
                             )}
                           </div>
-                          <div className="tx-meta">
-                            {`起始金額 ${physical.currency} ${formatMoney(signedBalance(physical, physical.initialBalance), physical.currency)}`}
-                            {physical.note ? ` · ${physical.note}` : ''}
-                          </div>
+                          {physical.note && <div className="tx-meta">{physical.note}</div>}
                         </div>
                         {renderOrderButtons(physical)}
                         <span style={{ textAlign: 'right' }}>
@@ -3050,7 +3080,19 @@ function App() {
                             style={{ display: 'block' }}
                             title="實際餘額"
                           >
-                            {formatMoney(signedBalance(physical, actualBalance), physical.currency)}
+                            {physical.currency !== 'TWD'
+                              ? `(${formatMoney(signedBalance(physical, actualBalance), physical.currency)}/${formatMoney(
+                                  transactions
+                                    .filter(
+                                      (tx) =>
+                                        tx.type === 'transfer' &&
+                                        tx.toAccountId === physical.id &&
+                                        (tx.currency || 'TWD') === 'TWD',
+                                    )
+                                    .reduce((sum, tx) => sum + tx.amount, 0),
+                                  'TWD',
+                                )})`
+                              : formatMoney(signedBalance(physical, actualBalance), physical.currency)}
                           </span>
                           <span
                             className="tx-date-sub"
