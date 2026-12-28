@@ -2892,17 +2892,24 @@ const isForeignToForeignTransfer = (
                             )}
                           </div>
                           {tx.type === 'transfer' && (
-                            <div className="tx-meta">
-                              ({accountLabel}) · 匯率 1 {txCurrency(tx, accountsById)} ={' '}
-                              {tx.exchangeRate && tx.exchangeRate > 0 ? tx.exchangeRate : 1}{' '}
-                              {tx.toCurrency || accountsById.get(tx.toAccountId || '')?.currency || ''}
-                              {' · 轉入 '}
-                              {formatMoney(
-                                txToAmount(tx),
-                                tx.toCurrency ||
-                                  accountsById.get(tx.toAccountId || '')?.currency,
-                              )}
-                            </div>
+                            <>
+                              <div className="tx-meta">({accountLabel})</div>
+                              <div className="tx-meta">
+                                轉入
+                                {(tx.toCurrency ||
+                                  accountsById.get(tx.toAccountId || '')?.currency) === 'TWD'
+                                  ? '台幣'
+                                  : tx.toCurrency ||
+                                    accountsById.get(tx.toAccountId || '')?.currency ||
+                                    ''}
+                                {formatMoney(
+                                  txToAmount(tx),
+                                  tx.toCurrency ||
+                                    accountsById.get(tx.toAccountId || '')?.currency,
+                                )}{' '}
+                                (1:{tx.exchangeRate && tx.exchangeRate > 0 ? tx.exchangeRate : 1})
+                              </div>
+                            </>
                           )}
                           {tx.note && <div className="tx-meta tx-note-full">{tx.note}</div>}
                         </div>
