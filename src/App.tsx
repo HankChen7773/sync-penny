@@ -2731,7 +2731,7 @@ const isForeignToForeignTransfer = (
             <div className="cw-month-nav">
               <button
                 type="button"
-                className="btn btn-outline btn-sm"
+                className="btn btn-outline btn-sm month-arrow-btn"
                 aria-label="上個月"
                 onClick={() => shiftListMonth(-1)}
               >
@@ -2742,7 +2742,7 @@ const isForeignToForeignTransfer = (
               </span>
               <button
                 type="button"
-                className="btn btn-outline btn-sm"
+                className="btn btn-outline btn-sm month-arrow-btn"
                 aria-label="下個月"
                 onClick={() => shiftListMonth(1)}
               >
@@ -4842,7 +4842,7 @@ const isForeignToForeignTransfer = (
               <button
                 type="button"
                 className="btn btn-primary"
-                style={{ flex: 1 }}
+                style={{ flex: 1, height: '32px', padding: '0 16px' }}
                 disabled={busy || !config.clientId.trim()}
                 onClick={handleGoogleSignIn}
               >

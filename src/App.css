@@ -1629,3 +1629,20 @@ textarea.note-textarea {
 button, .badge, .virtual-capsule, .subtitle-badge, .icon-btn, .segmented button {
   border-radius: 8px;
 }
+
+/* + 按鈕與排序按鈕同大小 */
+.icon-btn-primary {
+  width: 32px;
+  height: 32px;
+}
+/* 月份左右箭頭放大，按鈕大小不變 */
+.month-arrow-btn {
+  font-size: 1.35rem;
+  line-height: 1;
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+/* 幣別 badge 方形圓角（高度小，圓角等比縮小） */
+.account-main-badge-cell .badge-outline {
+  border-radius: 3px;
+}
