@@ -3055,7 +3055,7 @@ const isForeignToForeignTransfer = (
                     setDetailAccountId(id)
                   }
                   return (
-                    <div key={physical.id} className="account-group">
+                    <div key={physical.id} className="account-group physical-card">
                       <div className="account-group-main" onClick={() => openDetail(physical.id)}>
                         <div className="tx-left" style={{ flex: 1 }}>
                           <div className="tx-title">
@@ -3085,7 +3085,6 @@ const isForeignToForeignTransfer = (
                               </span>
                             )}
                           </div>
-                          {physical.note && <div className="tx-meta">{physical.note}</div>}
                         </div>
                         {renderOrderButtons(physical)}
                         <span style={{ textAlign: 'right' }}>
@@ -3105,6 +3104,9 @@ const isForeignToForeignTransfer = (
                           </span>
                         </span>
                       </div>
+                      {physical.note && (
+                        <div className="account-note-block">{physical.note}</div>
+                      )}
                       {pairs.length > 0 && (
                         <div className="virtual-capsules">
                           {pairs.map((pair) => (
