@@ -1525,3 +1525,9 @@ textarea.note-textarea {
   line-height: 1.55;
   color: #cbd5e1;
 }
+
+.currency-badge-row .badge-outline {
+  font-size: 0.35rem;
+  padding: 0 3px;
+  line-height: 1.45;
+}
