@@ -22,6 +22,7 @@ import {
   deleteTransactionsFromSheet,
   fetchAccountsFromSheet,
   fetchAppConfigFromSheet,
+  formatTaipeiDateTime,
   fetchCloudInvoicesFromSheet,
   fetchCategoriesFromSheet,
   fetchRecurringFromSheet,
@@ -160,11 +161,6 @@ function getYesterdayDateString(): string {
   const m = String(d.getMonth() + 1).padStart(2, '0')
   const day = String(d.getDate()).padStart(2, '0')
   return `${y}-${m}-${day}`
-}
-
-// 台灣時間（UTC+8，無日光節約）字串：YYYY-MM-DD HH:mm:ss
-function formatTaipeiDateTime(date: Date): string {
-  return new Date(date.getTime() + 8 * 60 * 60 * 1000).toISOString().slice(0, 19).replace('T', ' ')
 }
 
 function getCurrentMonthRange(): { start: string; end: string } {
@@ -795,7 +791,7 @@ const isForeignToForeignTransfer = (
           toAccountId: '',
           toVirtualAccountId: '',
           note: inv.note,
-          createdAt: inv.fetchedAt,
+          createdAt: inv.fetchedAt.replace('T', ' '),
           relatedId: inv.invoiceNumber,
           synced: true,
           currency: inv.currency || 'TWD',
@@ -1035,7 +1031,7 @@ const isForeignToForeignTransfer = (
     try {
       const todayStr = getTodayDateString()
       const currentMonth = todayStr.slice(0, 7)
-      const nowIso = new Date().toISOString()
+      const nowIso = formatTaipeiDateTime(new Date())
 
       const newTxs: Transaction[] = []
       const updatedRuleIds = new Set<string>()
@@ -1830,7 +1826,7 @@ const isForeignToForeignTransfer = (
 
     const todayStr = getTodayDateString()
     const currentMonth = todayStr.slice(0, 7)
-    const nowIso = new Date().toISOString()
+    const nowIso = formatTaipeiDateTime(new Date())
     const txKind: TxIdKind =
       rule.txType === 'income' ? 'INC' : rule.txType === 'transfer' ? 'TRF' : 'EXP'
     const ruleRate =
@@ -2098,7 +2094,7 @@ const isForeignToForeignTransfer = (
       return
     }
 
-    const nowIso = new Date().toISOString()
+    const nowIso = formatTaipeiDateTime(new Date())
     const txKind: TxIdKind =
       txType === 'income' ? 'INC' : txType === 'transfer' ? 'TRF' : 'EXP'
     const mainTxId = generateTransactionId(date, txKind)
@@ -2373,7 +2369,7 @@ const isForeignToForeignTransfer = (
             ...updatedTx,
             id: generateTransactionId(updatedTx.date, 'EXP'),
             relatedId: invoiceNumber,
-            createdAt: new Date().toISOString(),
+            createdAt: formatTaipeiDateTime(new Date()),
             synced: false,
           }
           await appendTransactionsToSheet(

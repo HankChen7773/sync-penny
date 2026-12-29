@@ -79,7 +79,7 @@ function syncCloudInvoices() {
   var byNumber = {};
   existing.forEach(function (row) { byNumber[row[0]] = row; });
 
-  var fetchedAt = Utilities.formatDate(now, 'Asia/Taipei', "yyyy-MM-dd'T'HH:mm:ss");
+  var fetchedAt = Utilities.formatDate(now, 'Asia/Taipei', "yyyy-MM-dd HH:mm:ss");
   var added = 0;
   fetched.forEach(function (inv) {
     if (!inv.invoiceNumber) return;

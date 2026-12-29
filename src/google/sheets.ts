@@ -11,6 +11,11 @@ import {
 } from '../types'
 
 const SHEETS_API_BASE = 'https://sheets.googleapis.com/v4/spreadsheets'
+
+/** 台灣時間（UTC+8，無日光節約）字串：YYYY-MM-DD HH:mm:ss。寫入試算表的時間一律用此格式。 */
+export function formatTaipeiDateTime(date: Date): string {
+  return new Date(date.getTime() + 8 * 60 * 60 * 1000).toISOString().slice(0, 19).replace('T', ' ')
+}
 const DRIVE_FILES_API = 'https://www.googleapis.com/drive/v3/files'
 
 export const SHEET_HEADERS = [
@@ -934,7 +939,7 @@ export async function syncSummaryToSheet(
 ): Promise<void> {
   await ensureSheetTabExists(accessToken, spreadsheetId, summarySheetName)
 
-  const now = new Date().toISOString()
+  const now = formatTaipeiDateTime(new Date())
   const rows: Array<Array<string | number>> = [
     ['SyncPenny 彙總表', '更新時間', now],
     [],
