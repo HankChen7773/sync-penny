@@ -4063,18 +4063,21 @@ const isForeignToForeignTransfer = (
                           inDetailScope(tx.toAccountId, tx.toVirtualAccountId),
                       ) &&
                       !inDetailScope(tx.accountId, tx.virtualAccountId)
+                    // 同一實體帳戶內分帳到虛擬帳戶／虛擬帳戶回到實體：+藍色
+                    const isInternalPhysicalTransfer =
+                      tx.type === 'transfer' &&
+                      detailAcc.kind === 'physical' &&
+                      tx.accountId === detailAcc.id &&
+                      tx.toAccountId === detailAcc.id
                     const amountSign =
-                      tx.type === 'income' || isIncomingTransfer
+                      tx.type === 'income' || isIncomingTransfer || isInternalPhysicalTransfer
                         ? '+'
-                        : tx.type === 'expense' || tx.type === 'transfer'
-                          ? '-'
-                          : ''
-                    const amountClass =
-                      tx.type === 'income' || isIncomingTransfer
+                        : '-'
+                    const amountClass = isInternalPhysicalTransfer
+                      ? 'transfer'
+                      : tx.type === 'income' || isIncomingTransfer
                         ? 'income'
-                        : tx.type === 'transfer'
-                          ? 'transfer'
-                          : 'expense'
+                        : 'expense'
                     const accountLabel = txAccountLabel(tx)
 
                     return (
