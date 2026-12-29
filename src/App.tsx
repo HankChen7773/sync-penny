@@ -4882,7 +4882,22 @@ const isForeignToForeignTransfer = (
                             ? toVirtualAccountId
                             : accountId
                     const isSelected = currentId === acc.id
-                    const bal = signedBalance(acc, accountBalances.get(acc.id) ?? 0)
+                    // 虛擬帳戶只顯示該主帳戶下的餘額，不顯示跨主帳戶總額
+                    const bal =
+                      acc.kind === 'virtual'
+                        ? signedBalance(
+                            acc,
+                            aggregates.pairTotals
+                              .filter(
+                                (pair) =>
+                                  pair.physicalId ===
+                                    (pickerMode === 'toVirtualAccount'
+                                      ? toAccountId
+                                      : accountId) && pair.virtualId === acc.id,
+                              )
+                              .reduce((sum, pair) => sum + pair.balance, 0),
+                          )
+                        : signedBalance(acc, accountBalances.get(acc.id) ?? 0)
                     const currency =
                       acc.kind === 'virtual'
                         ? accountsById.get(
