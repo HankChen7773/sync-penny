@@ -1876,3 +1876,8 @@ button, .badge, .virtual-capsule, .subtitle-badge, .icon-btn, .segmented button 
   background: transparent;
   font-variant-numeric: tabular-nums;
 }
+
+/* 轉帳明細轉入行綠色（轉出為紅色 expense） */
+.tx-meta-in {
+  color: #34d399;
+}
