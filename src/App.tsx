@@ -1511,8 +1511,9 @@ const isForeignToForeignTransfer = (
       }
       if ((data.added ?? 0) > 0) {
         notify({ kind: 'success', text: `雲端發票同步完成，新增 ${data.added} 筆未入帳發票` })
-      } else if (force) {
-        showNotice({ kind: 'info', text: '雲端發票同步完成，沒有新發票' })
+      } else {
+        // 沒有新發票也要記錄：手動同步跳 toast，自動背景同步只記 log
+        notify({ kind: 'info', text: '雲端發票同步完成，沒有新發票' })
       }
       await pullFromSheet(true)
     } catch (err) {
