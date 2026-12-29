@@ -160,6 +160,17 @@ function getYesterdayDateString(): string {
   return `${y}-${m}-${day}`
 }
 
+function getCurrentMonthRange(): { start: string; end: string } {
+  const today = getTodayDateString()
+  const year = Number(today.slice(0, 4))
+  const month = Number(today.slice(5, 7))
+  const lastDay = new Date(year, month, 0).getDate()
+  return {
+    start: `${today.slice(0, 7)}-01`,
+    end: `${today.slice(0, 7)}-${String(lastDay).padStart(2, '0')}`,
+  }
+}
+
 function getScheduledDateForMonth(monthStr: string, dayOfMonth: number): string {
   const [yStr, mStr] = monthStr.split('-')
   const year = Number(yStr) || 2026
@@ -526,28 +537,25 @@ const isForeignToForeignTransfer = (
   const [listFilterDate, setListFilterDate] = useState<string>(() => getTodayDateString())
   const [listFilterAccountId, setListFilterAccountId] = useState<string>('')
   const [listFilterCategory, setListFilterCategory] = useState<string>('')
+  const [listDateMode, setListDateMode] = useState<'wheel' | 'range'>('wheel')
   const [listRangeStart, setListRangeStart] = useState<string>('')
   const [listRangeEnd, setListRangeEnd] = useState<string>('')
   const [pickerMode, setPickerMode] = useState<'category' | 'account' | 'toAccount' | 'virtualAccount' | 'toVirtualAccount' | null>(null)
   const [pickerSearch, setPickerSearch] = useState('')
   const [detailAccountId, setDetailAccountId] = useState<string>('')
-  const [accDetailPeriodMode, setAccDetailPeriodMode] = useState<'month' | 'year' | 'range'>('month')
-  const [accDetailPeriodValue, setAccDetailPeriodValue] = useState<string>(() =>
-    getTodayDateString().slice(0, 7),
-  )
   const [accDetailRangeStart, setAccDetailRangeStart] = useState<string>(
-    () => `${getTodayDateString().slice(0, 7)}-01`,
+    () => getCurrentMonthRange().start,
   )
-  const [accDetailRangeEnd, setAccDetailRangeEnd] = useState<string>(() => getTodayDateString())
+  const [accDetailRangeEnd, setAccDetailRangeEnd] = useState<string>(
+    () => getCurrentMonthRange().end,
+  )
   const [detailCategoryId, setDetailCategoryId] = useState<string>('')
-  const [catDetailPeriodMode, setCatDetailPeriodMode] = useState<'month' | 'year' | 'range'>('month')
-  const [catDetailPeriodValue, setCatDetailPeriodValue] = useState<string>(() =>
-    getTodayDateString().slice(0, 7),
-  )
   const [catDetailRangeStart, setCatDetailRangeStart] = useState<string>(
-    () => `${getTodayDateString().slice(0, 7)}-01`,
+    () => getCurrentMonthRange().start,
   )
-  const [catDetailRangeEnd, setCatDetailRangeEnd] = useState<string>(() => getTodayDateString())
+  const [catDetailRangeEnd, setCatDetailRangeEnd] = useState<string>(
+    () => getCurrentMonthRange().end,
+  )
   const [showAddAccountModal, setShowAddAccountModal] = useState(false)
   const [showAddCategoryModal, setShowAddCategoryModal] = useState(false)
   const [showAddTxModal, setShowAddTxModal] = useState(false)
@@ -765,13 +773,13 @@ const isForeignToForeignTransfer = (
 
   const groupedTransactions = useMemo(() => {
     let source = [...transactions, ...cloudInvoicePseudoTxs]
-    if (listRangeStart || listRangeEnd) {
+    if (listDateMode === 'range' && (listRangeStart || listRangeEnd)) {
       source = source.filter(
         (tx) =>
           (!listRangeStart || tx.date >= listRangeStart) &&
           (!listRangeEnd || tx.date <= listRangeEnd),
       )
-    } else if (listFilterDate) {
+    } else if (listDateMode === 'wheel' && listFilterDate) {
       source = source.filter((tx) => tx.date === listFilterDate)
     }
     if (listFilterAccountId) {
@@ -819,29 +827,12 @@ const isForeignToForeignTransfer = (
     listFilterDate,
     listFilterAccountId,
     listFilterCategory,
+    listDateMode,
     listRangeStart,
     listRangeEnd,
     todayLabelDate,
     yesterdayLabelDate,
   ])
-
-  const detailYearOptions = useMemo(() => {
-    const currentYear = Number(todayLabelDate.slice(0, 4)) || 2026
-    let minY = currentYear - 5
-    let maxY = currentYear + 1
-    for (const tx of transactions) {
-      const y = Number(tx.date.slice(0, 4))
-      if (Number.isFinite(y) && y > 1900 && y < 2200) {
-        if (y < minY) minY = y
-        if (y > maxY) maxY = y
-      }
-    }
-    const years: string[] = []
-    for (let y = maxY; y >= minY; y--) {
-      years.push(String(y))
-    }
-    return years
-  }, [todayLabelDate, transactions])
 
   const selectedAccountDetails = useMemo(() => {
     if (!detailAccountId) return null
@@ -852,14 +843,8 @@ const isForeignToForeignTransfer = (
     const inScope = (physicalId: string, virtualId?: string) =>
       isVirtual ? virtualId === target.id : physicalId === target.id
     const inPeriod = (date: string) =>
-      accDetailPeriodMode === 'range'
-        ? (!accDetailRangeStart || date >= accDetailRangeStart) &&
-          (!accDetailRangeEnd || date <= accDetailRangeEnd)
-        : date.startsWith(
-            accDetailPeriodMode === 'year'
-              ? accDetailPeriodValue.slice(0, 4)
-              : accDetailPeriodValue.slice(0, 7),
-          )
+      (!accDetailRangeStart || date >= accDetailRangeStart) &&
+      (!accDetailRangeEnd || date <= accDetailRangeEnd)
 
     const items = transactions
       .filter(
@@ -892,7 +877,7 @@ const isForeignToForeignTransfer = (
     }
 
     return { account: target, items, periodNet }
-  }, [detailAccountId, accDetailPeriodMode, accDetailPeriodValue, accDetailRangeStart, accDetailRangeEnd, accounts, transactions])
+  }, [detailAccountId, accDetailRangeStart, accDetailRangeEnd, accounts, transactions])
 
   const selectedCategoryDetails = useMemo(() => {
     if (!detailCategoryId) return null
@@ -906,14 +891,8 @@ const isForeignToForeignTransfer = (
           .map((c) => c.name)
     const scopeNames = new Set([target.name, ...childNames])
     const inPeriod = (date: string) =>
-      catDetailPeriodMode === 'range'
-        ? (!catDetailRangeStart || date >= catDetailRangeStart) &&
-          (!catDetailRangeEnd || date <= catDetailRangeEnd)
-        : date.startsWith(
-            catDetailPeriodMode === 'year'
-              ? catDetailPeriodValue.slice(0, 4)
-              : catDetailPeriodValue.slice(0, 7),
-          )
+      (!catDetailRangeStart || date >= catDetailRangeStart) &&
+      (!catDetailRangeEnd || date <= catDetailRangeEnd)
 
     const items = transactions
       .filter(
@@ -932,7 +911,7 @@ const isForeignToForeignTransfer = (
     }
     const totalAmount = items.reduce((sum, tx) => sum + tx.amount, 0)
     return { category: target, items, totalAmount, totalsByCurrency }
-  }, [detailCategoryId, catDetailPeriodMode, catDetailPeriodValue, catDetailRangeStart, catDetailRangeEnd, categoriesList, transactions, accounts])
+  }, [detailCategoryId, catDetailRangeStart, catDetailRangeEnd, categoriesList, transactions, accounts])
 
   // 總金額彙總表：單次掃描算完並快取，進出頁面不重算（項目 11）
   const aggregates = useMemo(
@@ -1909,6 +1888,7 @@ const isForeignToForeignTransfer = (
     const today = getTodayDateString()
     setListMonth(today.slice(0, 7))
     setListFilterDate(today)
+    setListDateMode('wheel')
     setListRangeStart('')
     setListRangeEnd('')
     setScrollToTodayTick((n) => n + 1)
@@ -2790,7 +2770,22 @@ const isForeignToForeignTransfer = (
               </button>
               <button
                 type="button"
-                className={`icon-btn ${listFilterDate === '' && !listRangeStart && !listRangeEnd ? 'active' : ''}`}
+                className={`icon-btn ${listDateMode === 'range' ? 'active' : ''}`}
+                title="區間設定"
+                aria-label="區間設定"
+                onClick={() =>
+                  setListDateMode((prev) => (prev === 'range' ? 'wheel' : 'range'))
+                }
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="3" y="5" width="18" height="16" rx="2" />
+                  <path d="M8 3v4M16 3v4M3 10h18" />
+                  <path d="M7 15.5h10M9 13.5l-2 2 2 2M15 13.5l2 2-2 2" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className={`icon-btn ${(listDateMode === 'range' ? !listRangeStart && !listRangeEnd : listFilterDate === '') ? 'active' : ''}`}
                 title="顯示全部明細"
                 aria-label="顯示全部明細"
                 onClick={() => {
@@ -2833,28 +2828,59 @@ const isForeignToForeignTransfer = (
             </div>
           </div>
 
-          <div className="cw-date-strip" role="tablist" aria-label="CWMoney 日期捲軸">
-            {monthDays.map((d) => {
-              const isActive = listFilterDate === d.dateStr
-              const isTodayCell = d.dateStr === todayLabelDate
-              return (
+          {listDateMode === 'wheel' ? (
+            <div className="cw-date-strip" role="tablist" aria-label="CWMoney 日期捲軸">
+              {monthDays.map((d) => {
+                const isActive = listFilterDate === d.dateStr
+                const isTodayCell = d.dateStr === todayLabelDate
+                return (
+                  <button
+                    key={d.dateStr}
+                    ref={isTodayCell ? todayDayBtnRef : undefined}
+                    type="button"
+                    className={`cw-day-cell ${isActive ? 'active' : ''} ${d.hasTx ? 'has-tx' : 'no-tx'}`}
+                    onClick={() => setListFilterDate(isActive ? '' : d.dateStr)}
+                  >
+                    <span className="cw-day-week">{d.weekday}</span>
+                    <span className="cw-day-num">{d.dayNum}</span>
+                  </button>
+                )
+              })}
+            </div>
+          ) : (
+            <div className="date-range-row">
+              <span className="date-range-label">區間</span>
+              <input
+                type="date"
+                className="range-input range-input-tall"
+                aria-label="區間起始日期"
+                value={listRangeStart}
+                max={listRangeEnd || undefined}
+                onChange={(e) => setListRangeStart(e.target.value)}
+              />
+              <span className="date-range-sep">~</span>
+              <input
+                type="date"
+                className="range-input range-input-tall"
+                aria-label="區間結束日期"
+                value={listRangeEnd}
+                min={listRangeStart || undefined}
+                onChange={(e) => setListRangeEnd(e.target.value)}
+              />
+              {(listRangeStart || listRangeEnd) && (
                 <button
-                  key={d.dateStr}
-                  ref={isTodayCell ? todayDayBtnRef : undefined}
                   type="button"
-                  className={`cw-day-cell ${isActive ? 'active' : ''} ${d.hasTx ? 'has-tx' : 'no-tx'}`}
+                  className="btn btn-outline btn-sm"
                   onClick={() => {
                     setListRangeStart('')
                     setListRangeEnd('')
-                    setListFilterDate(isActive ? '' : d.dateStr)
                   }}
                 >
-                  <span className="cw-day-week">{d.weekday}</span>
-                  <span className="cw-day-num">{d.dayNum}</span>
+                  清除
                 </button>
-              )
-            })}
-          </div>
+              )}
+            </div>
+          )}
 
           <div className="row-2">
             <select
@@ -2887,48 +2913,13 @@ const isForeignToForeignTransfer = (
             </select>
           </div>
 
-          <div className="date-range-row">
-            <span className="date-range-label">區間</span>
-            <input
-              type="date"
-              className="range-input range-input-tall"
-              aria-label="區間起始日期"
-              value={listRangeStart}
-              max={listRangeEnd || undefined}
-              onChange={(e) => {
-                setListRangeStart(e.target.value)
-                if (e.target.value) setListFilterDate('')
-              }}
-            />
-            <span className="date-range-sep">~</span>
-            <input
-              type="date"
-              className="range-input range-input-tall"
-              aria-label="區間結束日期"
-              value={listRangeEnd}
-              min={listRangeStart || undefined}
-              onChange={(e) => {
-                setListRangeEnd(e.target.value)
-                if (e.target.value) setListFilterDate('')
-              }}
-            />
-            {(listRangeStart || listRangeEnd) && (
-              <button
-                type="button"
-                className="btn btn-outline btn-sm"
-                onClick={() => {
-                  setListRangeStart('')
-                  setListRangeEnd('')
-                }}
-              >
-                清除
-              </button>
-            )}
-          </div>
-
           {groupedTransactions.length === 0 ? (
             <p className="helper">
-              {listFilterDate || listFilterAccountId || listFilterCategory || listRangeStart || listRangeEnd
+              {listFilterAccountId ||
+              listFilterCategory ||
+              (listDateMode === 'range'
+                ? listRangeStart || listRangeEnd
+                : listFilterDate)
                 ? '目前篩選條件下沒有交易紀錄'
                 : '目前還沒有記帳資料，快去記下第一筆吧！'}
             </p>
@@ -3136,8 +3127,8 @@ const isForeignToForeignTransfer = (
                   const reconDiff = Math.round((actualBalance - allocatedBalance) * 100) / 100
                   const openDetail = (id: string) => {
                     setEditingAccId(null)
-                    setAccDetailPeriodMode('month')
-                    setAccDetailPeriodValue(todayLabelDate.slice(0, 7))
+                    setAccDetailRangeStart(getCurrentMonthRange().start)
+                    setAccDetailRangeEnd(getCurrentMonthRange().end)
                     setDetailAccountId(id)
                   }
                   return (
@@ -3218,8 +3209,8 @@ const isForeignToForeignTransfer = (
                 return <p className="helper">尚無{ACCOUNT_TYPE_LABELS[accViewType]}虛擬帳戶。</p>
               const openDetail = (id: string) => {
                 setEditingAccId(null)
-                setAccDetailPeriodMode('month')
-                setAccDetailPeriodValue(todayLabelDate.slice(0, 7))
+                setAccDetailRangeStart(getCurrentMonthRange().start)
+                setAccDetailRangeEnd(getCurrentMonthRange().end)
                 setDetailAccountId(id)
               }
               return (
@@ -3347,8 +3338,8 @@ const isForeignToForeignTransfer = (
             const activeParent = activeGroup?.parent
             const openCategoryDetail = (catId: string) => {
               setEditingCatId(null)
-              setCatDetailPeriodMode('month')
-              setCatDetailPeriodValue(todayLabelDate.slice(0, 7))
+              setCatDetailRangeStart(getCurrentMonthRange().start)
+              setCatDetailRangeEnd(getCurrentMonthRange().end)
               setDetailCategoryId(catId)
             }
             return (
@@ -3821,110 +3812,26 @@ const isForeignToForeignTransfer = (
               </div>
             )}
 
-            <div className="cw-month-bar">
-              <div className="segmented" style={{ width: '156px' }}>
-                <button
-                  type="button"
-                  className={accDetailPeriodMode === 'month' ? 'active transfer' : ''}
-                  style={{ padding: '5px 8px', fontSize: '0.78rem' }}
-                  onClick={() => {
-                    setAccDetailPeriodMode('month')
-                    if (accDetailPeriodValue.length === 4) {
-                      setAccDetailPeriodValue(
-                        `${accDetailPeriodValue}-${todayLabelDate.slice(5, 7)}`,
-                      )
-                    }
-                  }}
-                >
-                  月
-                </button>
-                <button
-                  type="button"
-                  className={accDetailPeriodMode === 'year' ? 'active transfer' : ''}
-                  style={{ padding: '5px 8px', fontSize: '0.78rem' }}
-                  onClick={() => {
-                    setAccDetailPeriodMode('year')
-                  }}
-                >
-                  年
-                </button>
-                <button
-                  type="button"
-                  className={accDetailPeriodMode === 'range' ? 'active transfer' : ''}
-                  style={{ padding: '5px 8px', fontSize: '0.78rem' }}
-                  onClick={() => {
-                    setAccDetailPeriodMode('range')
-                  }}
-                >
-                  區間
-                </button>
-              </div>
-              {accDetailPeriodMode !== 'range' && (
-              <div className="detail-period-selects">
-                <select
-                  className="detail-period-select"
-                  aria-label="選擇年份"
-                  value={accDetailPeriodValue.slice(0, 4)}
-                  onChange={(e) => {
-                    const nextYear = e.target.value
-                    setAccDetailPeriodValue((prev) => {
-                      const monthPart = prev.slice(5, 7) || todayLabelDate.slice(5, 7)
-                      return `${nextYear}-${monthPart}`
-                    })
-                  }}
-                >
-                  {detailYearOptions.map((y) => (
-                    <option key={y} value={y}>
-                      {y}年
-                    </option>
-                  ))}
-                </select>
-                {accDetailPeriodMode === 'month' && (
-                  <select
-                    className="detail-period-select"
-                    aria-label="選擇月份"
-                    value={accDetailPeriodValue.slice(5, 7) || todayLabelDate.slice(5, 7)}
-                    onChange={(e) => {
-                      const nextMonth = e.target.value
-                      setAccDetailPeriodValue((prev) => `${prev.slice(0, 4)}-${nextMonth}`)
-                    }}
-                  >
-                    {Array.from({ length: 12 }, (_, idx) => {
-                      const m = String(idx + 1).padStart(2, '0')
-                      return (
-                        <option key={m} value={m}>
-                          {idx + 1}月
-                        </option>
-                      )
-                    })}
-                  </select>
-                )}
-              </div>
-              )}
+            <div className="date-range-row">
+              <span className="date-range-label">區間</span>
+              <input
+                type="date"
+                className="range-input"
+                aria-label="區間起始日期"
+                value={accDetailRangeStart}
+                max={accDetailRangeEnd || undefined}
+                onChange={(e) => setAccDetailRangeStart(e.target.value)}
+              />
+              <span className="date-range-sep">~</span>
+              <input
+                type="date"
+                className="range-input"
+                aria-label="區間結束日期"
+                value={accDetailRangeEnd}
+                min={accDetailRangeStart || undefined}
+                onChange={(e) => setAccDetailRangeEnd(e.target.value)}
+              />
             </div>
-
-            {accDetailPeriodMode === 'range' && (
-              <div className="date-range-row">
-                <span className="date-range-label">區間</span>
-                <input
-                  type="date"
-                  className="range-input"
-                  aria-label="區間起始日期"
-                  value={accDetailRangeStart}
-                  max={accDetailRangeEnd || undefined}
-                  onChange={(e) => setAccDetailRangeStart(e.target.value)}
-                />
-                <span className="date-range-sep">~</span>
-                <input
-                  type="date"
-                  className="range-input"
-                  aria-label="區間結束日期"
-                  value={accDetailRangeEnd}
-                  min={accDetailRangeStart || undefined}
-                  onChange={(e) => setAccDetailRangeEnd(e.target.value)}
-                />
-              </div>
-            )}
 
             <div className="detail-subtitle detail-subtitle-compact">
               {selectedAccountDetails.account.kind === 'physical'
@@ -4172,110 +4079,26 @@ const isForeignToForeignTransfer = (
               </div>
             )}
 
-            <div className="cw-month-bar">
-              <div className="segmented" style={{ width: '156px' }}>
-                <button
-                  type="button"
-                  className={catDetailPeriodMode === 'month' ? 'active transfer' : ''}
-                  style={{ padding: '5px 8px', fontSize: '0.78rem' }}
-                  onClick={() => {
-                    setCatDetailPeriodMode('month')
-                    if (catDetailPeriodValue.length === 4) {
-                      setCatDetailPeriodValue(
-                        `${catDetailPeriodValue}-${todayLabelDate.slice(5, 7)}`,
-                      )
-                    }
-                  }}
-                >
-                  月
-                </button>
-                <button
-                  type="button"
-                  className={catDetailPeriodMode === 'year' ? 'active transfer' : ''}
-                  style={{ padding: '5px 8px', fontSize: '0.78rem' }}
-                  onClick={() => {
-                    setCatDetailPeriodMode('year')
-                  }}
-                >
-                  年
-                </button>
-                <button
-                  type="button"
-                  className={catDetailPeriodMode === 'range' ? 'active transfer' : ''}
-                  style={{ padding: '5px 8px', fontSize: '0.78rem' }}
-                  onClick={() => {
-                    setCatDetailPeriodMode('range')
-                  }}
-                >
-                  區間
-                </button>
-              </div>
-              {catDetailPeriodMode !== 'range' && (
-              <div className="detail-period-selects">
-                <select
-                  className="detail-period-select"
-                  aria-label="選擇年份"
-                  value={catDetailPeriodValue.slice(0, 4)}
-                  onChange={(e) => {
-                    const nextYear = e.target.value
-                    setCatDetailPeriodValue((prev) => {
-                      const monthPart = prev.slice(5, 7) || todayLabelDate.slice(5, 7)
-                      return `${nextYear}-${monthPart}`
-                    })
-                  }}
-                >
-                  {detailYearOptions.map((y) => (
-                    <option key={y} value={y}>
-                      {y}年
-                    </option>
-                  ))}
-                </select>
-                {catDetailPeriodMode === 'month' && (
-                  <select
-                    className="detail-period-select"
-                    aria-label="選擇月份"
-                    value={catDetailPeriodValue.slice(5, 7) || todayLabelDate.slice(5, 7)}
-                    onChange={(e) => {
-                      const nextMonth = e.target.value
-                      setCatDetailPeriodValue((prev) => `${prev.slice(0, 4)}-${nextMonth}`)
-                    }}
-                  >
-                    {Array.from({ length: 12 }, (_, idx) => {
-                      const m = String(idx + 1).padStart(2, '0')
-                      return (
-                        <option key={m} value={m}>
-                          {idx + 1}月
-                        </option>
-                      )
-                    })}
-                  </select>
-                )}
-              </div>
-              )}
+            <div className="date-range-row">
+              <span className="date-range-label">區間</span>
+              <input
+                type="date"
+                className="range-input"
+                aria-label="區間起始日期"
+                value={catDetailRangeStart}
+                max={catDetailRangeEnd || undefined}
+                onChange={(e) => setAccDetailRangeStart(e.target.value)}
+              />
+              <span className="date-range-sep">~</span>
+              <input
+                type="date"
+                className="range-input"
+                aria-label="區間結束日期"
+                value={catDetailRangeEnd}
+                min={catDetailRangeStart || undefined}
+                onChange={(e) => setAccDetailRangeEnd(e.target.value)}
+              />
             </div>
-
-            {catDetailPeriodMode === 'range' && (
-              <div className="date-range-row">
-                <span className="date-range-label">區間</span>
-                <input
-                  type="date"
-                  className="range-input"
-                  aria-label="區間起始日期"
-                  value={catDetailRangeStart}
-                  max={catDetailRangeEnd || undefined}
-                  onChange={(e) => setCatDetailRangeStart(e.target.value)}
-                />
-                <span className="date-range-sep">~</span>
-                <input
-                  type="date"
-                  className="range-input"
-                  aria-label="區間結束日期"
-                  value={catDetailRangeEnd}
-                  min={catDetailRangeStart || undefined}
-                  onChange={(e) => setCatDetailRangeEnd(e.target.value)}
-                />
-              </div>
-            )}
 
             <div className="detail-subtitle" style={{ justifyContent: 'flex-end' }}>
               <span>小計:</span>
