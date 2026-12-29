@@ -3109,17 +3109,15 @@ const isForeignToForeignTransfer = (
                                 !tx.synced && <span className="badge pending">待同步</span>
                               )}
                             </div>
-                            <span
-                              className={`tx-amount ${tx.type === 'income' ? 'income' : 'expense'}`}
-                            >
-                              {tx.type === 'income' ? '+' : '-'}
+                            <span className={`tx-amount ${tx.type}`}>
+                              {tx.type === 'expense' ? '-' : tx.type === 'income' ? '+' : '⇄ '}
                               {formatMoney(tx.amount, txCurrency(tx, accountsById))}
                             </span>
                           </div>
                           {tx.type === 'transfer' && (
                             <>
                               <div className="tx-meta">({accountLabel})</div>
-                              <div className="tx-meta tx-meta-in">
+                              <div className="tx-meta">
                                 轉入
                                 {(tx.toCurrency ||
                                   accountsById.get(tx.toAccountId || '')?.currency) === 'TWD'
@@ -4071,19 +4069,9 @@ const isForeignToForeignTransfer = (
                         : tx.type === 'expense' || tx.type === 'transfer'
                           ? '-'
                           : ''
-                    const isInternalTransfer =
-                      tx.type === 'transfer' &&
-                      inDetailScope(tx.accountId, tx.virtualAccountId) &&
-                      Boolean(
-                        tx.toAccountId &&
-                          inDetailScope(tx.toAccountId, tx.toVirtualAccountId),
-                      )
+                    // 帳戶明細不分藍色：進當前帳戶綠色、出當前帳戶紅色
                     const amountClass =
-                      tx.type === 'income' || isIncomingTransfer
-                        ? 'income'
-                        : isInternalTransfer
-                          ? 'transfer'
-                          : 'expense'
+                      tx.type === 'income' || isIncomingTransfer ? 'income' : 'expense'
                     const accountLabel = txAccountLabel(tx)
 
                     return (
@@ -4314,10 +4302,8 @@ const isForeignToForeignTransfer = (
                                 {tx.note && <div className="tx-meta">{tx.note}</div>}
                               </div>
                               <div className="tx-right">
-                                <span
-                                  className={`tx-amount ${tx.type === 'income' ? 'income' : 'expense'}`}
-                                >
-                                  {tx.type === 'income' ? '+' : '-'}
+                                <span className={`tx-amount ${tx.type}`}>
+                                  {tx.type === 'expense' ? '-' : tx.type === 'income' ? '+' : '⇄ '}
                                   {formatMoney(tx.amount, txCurrency(tx, accountsById))}
                                 </span>
                                 <span className="tx-date-sub">{tx.date}</span>
