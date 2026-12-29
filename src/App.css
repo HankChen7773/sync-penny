@@ -1763,3 +1763,41 @@ button, .badge, .virtual-capsule, .subtitle-badge, .icon-btn, .segmented button 
   margin: -18px -16px 0;
   padding: 18px 16px 8px;
 }
+
+/* 自訂時間區間設定（明細頁／帳戶明細／分類明細共用） */
+.date-range-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.date-range-label {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #94a3b8;
+  flex: none;
+}
+.date-range-sep {
+  color: #94a3b8;
+  font-size: 0.82rem;
+  flex: none;
+}
+.range-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(30, 41, 59, 0.85);
+  color: #e2e8f0;
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+.range-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.range-input-tall {
+  height: 38px;
+  font-size: 0.82rem;
+}
