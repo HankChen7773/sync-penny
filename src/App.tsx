@@ -162,6 +162,11 @@ function getYesterdayDateString(): string {
   return `${y}-${m}-${day}`
 }
 
+// 台灣時間（UTC+8，無日光節約）字串：YYYY-MM-DD HH:mm:ss
+function formatTaipeiDateTime(date: Date): string {
+  return new Date(date.getTime() + 8 * 60 * 60 * 1000).toISOString().slice(0, 19).replace('T', ' ')
+}
+
 function getCurrentMonthRange(): { start: string; end: string } {
   const today = getTodayDateString()
   const year = Number(today.slice(0, 4))
@@ -1397,7 +1402,10 @@ const isForeignToForeignTransfer = (
       ])
       // 發票 Web App URL 與金鑰設定狀態以試算表 AppConfig 為準自動讀回；試算表沒有而本機有時補寫上去
       const remoteInvoiceUrl = remoteAppConfig.invoiceScriptUrl?.trim() || ''
-      const remoteKeySetAt = remoteAppConfig.invoiceKeySetAt?.trim() || ''
+      const remoteKeySetAtRaw = remoteAppConfig.invoiceKeySetAt?.trim() || ''
+      const remoteKeySetAt = remoteKeySetAtRaw.endsWith('Z')
+        ? formatTaipeiDateTime(new Date(remoteKeySetAtRaw))
+        : remoteKeySetAtRaw
       const appConfigPatch: Record<string, string> = {}
       if (remoteInvoiceUrl && remoteInvoiceUrl !== configRef.current.invoiceScriptUrl) {
         updateConfig({ invoiceScriptUrl: remoteInvoiceUrl })
@@ -1408,6 +1416,9 @@ const isForeignToForeignTransfer = (
         updateConfig({ invoiceKeySetAt: remoteKeySetAt })
       } else if (!remoteKeySetAt && configRef.current.invoiceKeySetAt) {
         appConfigPatch.invoiceKeySetAt = configRef.current.invoiceKeySetAt
+      }
+      if (remoteKeySetAt && remoteKeySetAt !== remoteKeySetAtRaw) {
+        appConfigPatch.invoiceKeySetAt = remoteKeySetAt
       }
       if (Object.keys(appConfigPatch).length > 0) {
         void syncAppConfigToSheet(
@@ -1501,7 +1512,7 @@ const isForeignToForeignTransfer = (
       const keyStatusWasUnset = !configRef.current.invoiceKeySetAt
       updateConfig({
         invoiceLastSyncAt: new Date().toISOString(),
-        invoiceKeySetAt: configRef.current.invoiceKeySetAt || new Date().toISOString(),
+        invoiceKeySetAt: configRef.current.invoiceKeySetAt || formatTaipeiDateTime(new Date()),
       })
       if (keyStatusWasUnset) {
         void writeAppConfigToSheet(
@@ -1631,7 +1642,7 @@ const isForeignToForeignTransfer = (
       })
       const data = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null
       if (!data?.ok) throw new Error(data?.error || 'Apps Script 無回應')
-      const keySetAt = new Date().toISOString()
+      const keySetAt = formatTaipeiDateTime(new Date())
       updateConfig({ invoiceKeySetAt: keySetAt })
       void writeAppConfigToSheet({ invoiceKeySetAt: keySetAt }, true)
       setInvoiceKeyInput('')
