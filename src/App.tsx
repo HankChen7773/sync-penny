@@ -451,14 +451,6 @@ const isForeignToForeignTransfer = (
   const accountNameMap = useMemo(() => {
     return new Map(accounts.map((a) => [a.id, a.name]))
   }, [accounts])
-  const orderedActiveAccounts = useMemo(
-    () => [
-      ...activeAccounts.filter((a) => a.kind === 'physical'),
-      ...activeAccounts.filter((a) => a.kind === 'virtual'),
-    ],
-    [activeAccounts],
-  )
-
   const isAuthValid = Boolean(authSession)
   const isSheetConfigured = Boolean(config.spreadsheetId.trim())
   const authPromiseRef = useRef<Promise<AuthSession | null> | null>(null)
@@ -563,7 +555,8 @@ const isForeignToForeignTransfer = (
   const [yesterdayLabelDate] = useState<string>(() => getYesterdayDateString())
   const [listMonth, setListMonth] = useState<string>(() => getTodayDateString().slice(0, 7))
   const [listFilterDate, setListFilterDate] = useState<string>(() => getTodayDateString())
-  const [listFilterAccountId, setListFilterAccountId] = useState<string>('')
+  const [listFilterPhysicalAccountId, setListFilterPhysicalAccountId] = useState<string>('')
+  const [listFilterVirtualAccountId, setListFilterVirtualAccountId] = useState<string>('')
   const [listFilterCategory, setListFilterCategory] = useState<string>('')
   const [listDateMode, setListDateMode] = useState<'wheel' | 'range'>('wheel')
   const [listRangeStart, setListRangeStart] = useState<string>('')
@@ -810,13 +803,18 @@ const isForeignToForeignTransfer = (
     } else if (listDateMode === 'wheel' && listFilterDate) {
       source = source.filter((tx) => tx.date === listFilterDate)
     }
-    if (listFilterAccountId) {
-      const targetAcc = accounts.find((a) => a.id === listFilterAccountId)
-      source = source.filter((tx) =>
-        targetAcc?.kind === 'virtual'
-          ? tx.virtualAccountId === targetAcc.id || tx.toVirtualAccountId === targetAcc.id
-          : tx.accountId === listFilterAccountId ||
-            (tx.type === 'transfer' && tx.toAccountId === listFilterAccountId),
+    if (listFilterPhysicalAccountId) {
+      source = source.filter(
+        (tx) =>
+          tx.accountId === listFilterPhysicalAccountId ||
+          (tx.type === 'transfer' && tx.toAccountId === listFilterPhysicalAccountId),
+      )
+    }
+    if (listFilterVirtualAccountId) {
+      source = source.filter(
+        (tx) =>
+          tx.virtualAccountId === listFilterVirtualAccountId ||
+          tx.toVirtualAccountId === listFilterVirtualAccountId,
       )
     }
     if (listFilterCategory) {
@@ -853,7 +851,8 @@ const isForeignToForeignTransfer = (
     cloudInvoicePseudoTxs,
     accounts,
     listFilterDate,
-    listFilterAccountId,
+    listFilterPhysicalAccountId,
+    listFilterVirtualAccountId,
     listFilterCategory,
     listDateMode,
     listRangeStart,
@@ -3011,25 +3010,45 @@ const isForeignToForeignTransfer = (
             </div>
           )}
 
-          <div className="row-2">
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: '1fr 1fr 1fr',
+              gap: '8px',
+            }}
+          >
             <select
-              aria-label="依帳戶篩選"
+              aria-label="依實體帳戶篩選"
               className="select"
-              style={{ height: '38px', fontSize: '0.82rem' }}
-              value={listFilterAccountId}
-              onChange={(e) => setListFilterAccountId(e.target.value)}
+              style={{ height: '38px', fontSize: '0.82rem', minWidth: 0 }}
+              value={listFilterPhysicalAccountId}
+              onChange={(e) => setListFilterPhysicalAccountId(e.target.value)}
             >
-              <option value="">全部帳戶</option>
-              {orderedActiveAccounts.map((acc) => (
+              <option value="">全實體帳戶</option>
+              {physicalAccounts.map((acc) => (
                 <option key={acc.id} value={acc.id}>
-                  {acc.kind === 'virtual' ? `虛擬 · ${acc.name}` : acc.name}
+                  {acc.name}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="依虛擬帳戶篩選"
+              className="select"
+              style={{ height: '38px', fontSize: '0.82rem', minWidth: 0 }}
+              value={listFilterVirtualAccountId}
+              onChange={(e) => setListFilterVirtualAccountId(e.target.value)}
+            >
+              <option value="">全虛擬帳戶</option>
+              {virtualAccounts.map((acc) => (
+                <option key={acc.id} value={acc.id}>
+                  {acc.name}
                 </option>
               ))}
             </select>
             <select
               aria-label="依分類篩選"
               className="select"
-              style={{ height: '38px', fontSize: '0.82rem' }}
+              style={{ height: '38px', fontSize: '0.82rem', minWidth: 0 }}
               value={listFilterCategory}
               onChange={(e) => setListFilterCategory(e.target.value)}
             >
@@ -3044,7 +3063,8 @@ const isForeignToForeignTransfer = (
 
           {groupedTransactions.length === 0 ? (
             <p className="helper">
-              {listFilterAccountId ||
+              {listFilterPhysicalAccountId ||
+              listFilterVirtualAccountId ||
               listFilterCategory ||
               (listDateMode === 'range'
                 ? listRangeStart || listRangeEnd
