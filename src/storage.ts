@@ -184,6 +184,7 @@ export function loadSyncConfig(): SyncConfig {
     invoiceScriptUrl: '',
     invoiceTriggerToken: '',
     invoiceLastSyncAt: '',
+    invoiceKeySetAt: '',
   }
 
   try {
@@ -203,6 +204,7 @@ export function loadSyncConfig(): SyncConfig {
       invoiceScriptUrl: parsed.invoiceScriptUrl?.trim() || '',
       invoiceTriggerToken: parsed.invoiceTriggerToken?.trim() || '',
       invoiceLastSyncAt: parsed.invoiceLastSyncAt?.trim() || '',
+      invoiceKeySetAt: parsed.invoiceKeySetAt?.trim() || '',
     }
   } catch {
     return defaults

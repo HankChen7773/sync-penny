@@ -234,6 +234,12 @@ const ManualIcon = () => (
     <path d="M4 3l7.5 18 2.3-7.2L21 11.5z" />
   </svg>
 )
+const SaveIcon = () => (
+  <svg {...iconProps}>
+    <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
+    <path d="M17 21v-8H7v8M7 3v5h8" />
+  </svg>
+)
 
 const SettingsIcon = () => (
   <svg {...iconProps}>
@@ -1480,7 +1486,10 @@ const isForeignToForeignTransfer = (
         notify({ kind: 'error', text: `雲端發票同步失敗：${data?.error || 'Apps Script 無回應'}` })
         return
       }
-      updateConfig({ invoiceLastSyncAt: new Date().toISOString() })
+      updateConfig({
+        invoiceLastSyncAt: new Date().toISOString(),
+        invoiceKeySetAt: configRef.current.invoiceKeySetAt || new Date().toISOString(),
+      })
       if ((data.added ?? 0) > 0) {
         notify({ kind: 'success', text: `雲端發票同步完成，新增 ${data.added} 筆未入帳發票` })
       } else if (force) {
@@ -1531,29 +1540,52 @@ const isForeignToForeignTransfer = (
     setInvoiceTokenInput('')
     // URL 同步寫入試算表 AppConfig，清除本機快取後登入即可自動讀回，只需重輸觸發密鑰
     if (nextUrl?.trim() && configRef.current.spreadsheetId.trim()) {
-      const activeSession = await ensureGoogleAuthSession()
-      if (activeSession) {
-        try {
-          await syncAppConfigToSheet(activeSession.accessToken, configRef.current.spreadsheetId.trim(), {
-            invoiceScriptUrl: nextUrl.trim(),
-          })
-          showNotice({ kind: 'success', text: '雲端發票同步設定已儲存，Web App URL 已寫入試算表' })
-          return
-        } catch (err) {
-          showNotice({
-            kind: 'error',
-            text: `設定已存本機，但 URL 寫入試算表失敗：${err instanceof Error ? err.message : '未知錯誤'}`,
-          })
-          return
-        }
+      const written = await writeInvoiceUrlToSheet(nextUrl.trim())
+      if (written) {
+        showNotice({ kind: 'success', text: '雲端發票同步設定已儲存，Web App URL 已寫入試算表' })
+        return
       }
     }
     showNotice({ kind: 'success', text: '雲端發票同步設定已儲存' })
   }
 
+  const writeInvoiceUrlToSheet = async (url: string): Promise<boolean> => {
+    if (!configRef.current.spreadsheetId.trim()) return false
+    const activeSession = await ensureGoogleAuthSession()
+    if (!activeSession) return false
+    try {
+      await syncAppConfigToSheet(activeSession.accessToken, configRef.current.spreadsheetId.trim(), {
+        invoiceScriptUrl: url,
+      })
+      return true
+    } catch (err) {
+      showNotice({
+        kind: 'error',
+        text: `URL 已存本機，但寫入試算表失敗：${err instanceof Error ? err.message : '未知錯誤'}`,
+      })
+      return false
+    }
+  }
+
+  const handleSaveInvoiceUrl = async () => {
+    const nextUrl = invoiceScriptUrlInput.trim()
+    if (!nextUrl) {
+      showNotice({ kind: 'error', text: '請輸入 Web App URL' })
+      return
+    }
+    updateConfig({ invoiceScriptUrl: nextUrl })
+    setInvoiceScriptUrlInput('')
+    const written = await writeInvoiceUrlToSheet(nextUrl)
+    if (written) {
+      showNotice({ kind: 'success', text: 'Web App URL 已儲存並寫入試算表' })
+    } else if (!configRef.current.spreadsheetId.trim()) {
+      showNotice({ kind: 'success', text: 'Web App URL 已儲存於本機（尚未連結試算表）' })
+    }
+  }
+
   const handleUpdateInvoiceKey = async () => {
-    const url = config.invoiceScriptUrl?.trim()
-    const token = config.invoiceTriggerToken?.trim()
+    const url = configRef.current.invoiceScriptUrl?.trim()
+    const token = configRef.current.invoiceTriggerToken?.trim()
     const key = invoiceKeyInput.trim()
     if (!url || !token) {
       showNotice({ kind: 'error', text: '請先儲存 Web App URL 與觸發密鑰' })
@@ -1573,6 +1605,7 @@ const isForeignToForeignTransfer = (
       })
       const data = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null
       if (!data?.ok) throw new Error(data?.error || 'Apps Script 無回應')
+      updateConfig({ invoiceKeySetAt: new Date().toISOString() })
       setInvoiceKeyInput('')
       showNotice({ kind: 'success', text: '發票金鑰已更新至 Apps Script' })
     } catch (err) {
@@ -5193,13 +5226,26 @@ const isForeignToForeignTransfer = (
           </p>
           <div className="field">
             <label htmlFor="invoice-script-url">Apps Script Web App URL</label>
-            <input
-              id="invoice-script-url"
-              className="input"
-              placeholder={config.invoiceScriptUrl ? '已設定（重新貼上可覆蓋）' : 'https://script.google.com/macros/s/.../exec'}
-              value={invoiceScriptUrlInput}
-              onChange={(e) => setInvoiceScriptUrlInput(e.target.value)}
-            />
+            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+              <input
+                id="invoice-script-url"
+                className="input"
+                style={{ flex: 1, minWidth: 0 }}
+                placeholder={config.invoiceScriptUrl ? '已設定（重新貼上可覆蓋）' : 'https://script.google.com/macros/s/.../exec'}
+                value={invoiceScriptUrlInput}
+                onChange={(e) => setInvoiceScriptUrlInput(e.target.value)}
+              />
+              <button
+                type="button"
+                className="icon-btn icon-btn-primary field-save-btn"
+                title="儲存 Web App URL"
+                aria-label="儲存 Web App URL"
+                disabled={busy || !invoiceScriptUrlInput.trim()}
+                onClick={() => void handleSaveInvoiceUrl()}
+              >
+                <SaveIcon />
+              </button>
+            </div>
           </div>
           <div className="field">
             <label htmlFor="invoice-trigger-token">觸發密鑰（與 Apps Script 指令碼屬性 TRIGGER_TOKEN 一致）</label>
@@ -5207,7 +5253,7 @@ const isForeignToForeignTransfer = (
               id="invoice-trigger-token"
               className="input"
               type="password"
-              placeholder={config.invoiceTriggerToken ? '已設定（重新輸入可覆蓋）' : '自訂一組密鑰'}
+              placeholder={config.invoiceTriggerToken ? '已設定（重新輸入可覆蓋）' : '請輸入密鑰'}
               value={invoiceTokenInput}
               onChange={(e) => setInvoiceTokenInput(e.target.value)}
             />
@@ -5219,23 +5265,28 @@ const isForeignToForeignTransfer = (
           </div>
           <div className="field" style={{ marginTop: '12px' }}>
             <label htmlFor="invoice-key">更新發票金鑰（換發時貼上新的 inv_ 金鑰，送至 Apps Script 儲存）</label>
-            <input
-              id="invoice-key"
-              className="input"
-              type="password"
-              placeholder="inv_..."
-              value={invoiceKeyInput}
-              onChange={(e) => setInvoiceKeyInput(e.target.value)}
-            />
+            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+              <input
+                id="invoice-key"
+                className="input"
+                style={{ flex: 1, minWidth: 0 }}
+                type="password"
+                placeholder={config.invoiceKeySetAt ? '已設定完成（重新輸入可更新）' : 'inv_...'}
+                value={invoiceKeyInput}
+                onChange={(e) => setInvoiceKeyInput(e.target.value)}
+              />
+              <button
+                type="button"
+                className="icon-btn icon-btn-primary field-save-btn"
+                title="儲存發票金鑰至 Apps Script"
+                aria-label="儲存發票金鑰至 Apps Script"
+                disabled={busy || !invoiceKeyInput.trim()}
+                onClick={() => void handleUpdateInvoiceKey()}
+              >
+                <SaveIcon />
+              </button>
+            </div>
           </div>
-          <button
-            type="button"
-            className="btn btn-outline btn-sm"
-            disabled={busy || !invoiceKeyInput.trim()}
-            onClick={handleUpdateInvoiceKey}
-          >
-            更新金鑰
-          </button>
           </div>
         </div>
       )}

@@ -1842,3 +1842,10 @@ button, .badge, .virtual-capsule, .subtitle-badge, .icon-btn, .segmented button 
   background: transparent;
   color: #64748b;
 }
+
+/* 發票設定欄位旁的存檔 icon 按鈕，與 input 等高 */
+.field-save-btn {
+  width: 44px;
+  height: 44px;
+  flex: 0 0 auto;
+}
