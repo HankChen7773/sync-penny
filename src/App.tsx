@@ -5045,13 +5045,18 @@ const isForeignToForeignTransfer = (
           <section className="card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
               <div>
-                <h2 className="card-title" style={{ marginBottom: '4px' }}>雲端發票同步</h2>
-                <p className="helper" style={{ marginBottom: 0 }}>
-                  {config.invoiceScriptUrl
-                    ? config.invoiceTriggerToken
-                      ? `已設定 Web App${config.invoiceLastSyncAt ? `，上次同步 ${new Date(config.invoiceLastSyncAt).toLocaleString('zh-TW')}` : ''}。`
-                      : '已設定 Web App，尚未輸入觸發密鑰（點管理輸入）。'
-                    : '尚未設定 Web App URL。'}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  <h2 className="card-title" style={{ marginBottom: 0 }}>雲端發票同步</h2>
+                  {config.invoiceLastSyncAt && (
+                    <span className="badge last-sync-badge">
+                      上次同步 {formatTaipeiDateTime(new Date(config.invoiceLastSyncAt)).slice(5, 16)}
+                    </span>
+                  )}
+                </div>
+                <p className="helper" style={{ margin: '4px 0 0' }}>
+                  {config.invoiceScriptUrl && config.invoiceTriggerToken
+                    ? '已完成設定'
+                    : '未完成設定'}
                 </p>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flex: '0 0 auto' }}>
@@ -5121,37 +5126,35 @@ const isForeignToForeignTransfer = (
             ) : (
               <div className="tx-list notice-log-list">
                 {noticeLog.map((entry) => (
-                  <div key={entry.id} className="tx-item">
-                    <div className="tx-left">
-                      <div className="tx-title">
-                        <span
-                          className={`badge ${
-                            entry.kind === 'success'
-                              ? 'synced'
-                              : entry.kind === 'error'
-                                ? 'pending'
-                                : ''
-                          }`}
-                        >
-                          {entry.kind === 'success'
-                            ? '成功'
+                  <div key={entry.id} className="tx-item notice-log-item">
+                    <div className="notice-log-head">
+                      <span
+                        className={`badge ${
+                          entry.kind === 'success'
+                            ? 'synced'
                             : entry.kind === 'error'
-                              ? '錯誤'
-                              : '資訊'}
-                        </span>
-                        <span>{entry.text}</span>
-                      </div>
+                              ? 'pending'
+                              : ''
+                        }`}
+                      >
+                        {entry.kind === 'success'
+                          ? '成功'
+                          : entry.kind === 'error'
+                            ? '錯誤'
+                            : '資訊'}
+                      </span>
+                      <span className="tx-date-sub">
+                        {entry.at.toLocaleString('zh-TW', {
+                          month: '2-digit',
+                          day: '2-digit',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          second: '2-digit',
+                          hour12: false,
+                        })}
+                      </span>
                     </div>
-                    <span className="tx-date-sub">
-                      {entry.at.toLocaleString('zh-TW', {
-                        month: '2-digit',
-                        day: '2-digit',
-                        hour: '2-digit',
-                        minute: '2-digit',
-                        second: '2-digit',
-                        hour12: false,
-                      })}
-                    </span>
+                    <div className="notice-log-text">{entry.text}</div>
                   </div>
                 ))}
               </div>
@@ -5253,11 +5256,6 @@ const isForeignToForeignTransfer = (
           <p className="helper">
             進入服務時自動透過 Apps Script 撈取發票存摺載具發票到 CloudInvoices 分頁
             （分類固定「載具匯入」，未入帳項目會顯示在明細列表）。
-            {config.invoiceScriptUrl
-              ? config.invoiceTriggerToken
-                ? ` 已設定 Web App${config.invoiceLastSyncAt ? `，上次同步 ${new Date(config.invoiceLastSyncAt).toLocaleString('zh-TW')}` : ''}。`
-                : ' 已設定 Web App，尚未輸入觸發密鑰。'
-              : ' 尚未設定 Web App URL。'}
           </p>
           <div className="field">
             <label htmlFor="invoice-script-url">Apps Script Web App URL</label>
@@ -5266,7 +5264,7 @@ const isForeignToForeignTransfer = (
                 id="invoice-script-url"
                 className="input"
                 style={{ flex: 1, minWidth: 0 }}
-                placeholder={config.invoiceScriptUrl ? '已設定（重新貼上可覆蓋）' : 'https://script.google.com/macros/s/.../exec'}
+                placeholder={config.invoiceScriptUrl ? '已設定（重新輸入存檔可更新）' : '未設定（重新輸入存檔可更新）'}
                 value={invoiceScriptUrlInput}
                 onChange={(e) => setInvoiceScriptUrlInput(e.target.value)}
               />
@@ -5283,14 +5281,14 @@ const isForeignToForeignTransfer = (
             </div>
           </div>
           <div className="field">
-            <label htmlFor="invoice-trigger-token">觸發密鑰（與 Apps Script 指令碼屬性 TRIGGER_TOKEN 一致）</label>
+            <label htmlFor="invoice-trigger-token">觸發密鑰</label>
             <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
               <input
                 id="invoice-trigger-token"
                 className="input"
                 style={{ flex: 1, minWidth: 0 }}
                 type="password"
-                placeholder={config.invoiceTriggerToken ? '已設定（重新輸入可覆蓋）' : '請輸入密鑰'}
+                placeholder={config.invoiceTriggerToken ? '已設定（重新輸入存檔可更新）' : '未設定（重新輸入存檔可更新）'}
                 value={invoiceTokenInput}
                 onChange={(e) => setInvoiceTokenInput(e.target.value)}
               />
@@ -5307,14 +5305,14 @@ const isForeignToForeignTransfer = (
             </div>
           </div>
           <div className="field" style={{ marginTop: '12px' }}>
-            <label htmlFor="invoice-key">更新發票金鑰（換發時貼上新的 inv_ 金鑰，送至 Apps Script 儲存）</label>
+            <label htmlFor="invoice-key">發票金鑰</label>
             <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
               <input
                 id="invoice-key"
                 className="input"
                 style={{ flex: 1, minWidth: 0 }}
                 type="password"
-                placeholder={config.invoiceKeySetAt ? '已設定完成（重新輸入可更新）' : 'inv_...'}
+                placeholder={config.invoiceKeySetAt ? '已設定（重新輸入存檔可更新）' : '未設定（重新輸入存檔可更新）'}
                 value={invoiceKeyInput}
                 onChange={(e) => setInvoiceKeyInput(e.target.value)}
               />
