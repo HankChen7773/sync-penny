@@ -1395,14 +1395,26 @@ const isForeignToForeignTransfer = (
           () => ({}) as Record<string, string>,
         ),
       ])
-      // 發票 Web App URL 以試算表 AppConfig 為準自動讀回；試算表沒有而本機有時補寫上去
+      // 發票 Web App URL 與金鑰設定狀態以試算表 AppConfig 為準自動讀回；試算表沒有而本機有時補寫上去
       const remoteInvoiceUrl = remoteAppConfig.invoiceScriptUrl?.trim() || ''
+      const remoteKeySetAt = remoteAppConfig.invoiceKeySetAt?.trim() || ''
+      const appConfigPatch: Record<string, string> = {}
       if (remoteInvoiceUrl && remoteInvoiceUrl !== configRef.current.invoiceScriptUrl) {
         updateConfig({ invoiceScriptUrl: remoteInvoiceUrl })
       } else if (!remoteInvoiceUrl && configRef.current.invoiceScriptUrl?.trim()) {
-        void syncAppConfigToSheet(activeSession.accessToken, config.spreadsheetId.trim(), {
-          invoiceScriptUrl: configRef.current.invoiceScriptUrl.trim(),
-        }).catch(() => {})
+        appConfigPatch.invoiceScriptUrl = configRef.current.invoiceScriptUrl.trim()
+      }
+      if (remoteKeySetAt && remoteKeySetAt !== configRef.current.invoiceKeySetAt) {
+        updateConfig({ invoiceKeySetAt: remoteKeySetAt })
+      } else if (!remoteKeySetAt && configRef.current.invoiceKeySetAt) {
+        appConfigPatch.invoiceKeySetAt = configRef.current.invoiceKeySetAt
+      }
+      if (Object.keys(appConfigPatch).length > 0) {
+        void syncAppConfigToSheet(
+          activeSession.accessToken,
+          config.spreadsheetId.trim(),
+          appConfigPatch,
+        ).catch(() => {})
       }
       updateCloudInvoices(remoteCloudInvoices)
 
@@ -1486,10 +1498,17 @@ const isForeignToForeignTransfer = (
         notify({ kind: 'error', text: `雲端發票同步失敗：${data?.error || 'Apps Script 無回應'}` })
         return
       }
+      const keyStatusWasUnset = !configRef.current.invoiceKeySetAt
       updateConfig({
         invoiceLastSyncAt: new Date().toISOString(),
         invoiceKeySetAt: configRef.current.invoiceKeySetAt || new Date().toISOString(),
       })
+      if (keyStatusWasUnset) {
+        void writeAppConfigToSheet(
+          { invoiceKeySetAt: configRef.current.invoiceKeySetAt },
+          true,
+        )
+      }
       if ((data.added ?? 0) > 0) {
         notify({ kind: 'success', text: `雲端發票同步完成，新增 ${data.added} 筆未入帳發票` })
       } else if (force) {
@@ -1530,20 +1549,23 @@ const isForeignToForeignTransfer = (
     window.location.replace(url.toString())
   }
 
-  const writeInvoiceUrlToSheet = async (url: string): Promise<boolean> => {
+  const writeAppConfigToSheet = async (
+    entries: Record<string, string>,
+    silent = false,
+  ): Promise<boolean> => {
     if (!configRef.current.spreadsheetId.trim()) return false
     const activeSession = await ensureGoogleAuthSession()
     if (!activeSession) return false
     try {
-      await syncAppConfigToSheet(activeSession.accessToken, configRef.current.spreadsheetId.trim(), {
-        invoiceScriptUrl: url,
-      })
+      await syncAppConfigToSheet(activeSession.accessToken, configRef.current.spreadsheetId.trim(), entries)
       return true
     } catch (err) {
-      showNotice({
-        kind: 'error',
-        text: `URL 已存本機，但寫入試算表失敗：${err instanceof Error ? err.message : '未知錯誤'}`,
-      })
+      if (!silent) {
+        showNotice({
+          kind: 'error',
+          text: `已存本機，但寫入試算表失敗：${err instanceof Error ? err.message : '未知錯誤'}`,
+        })
+      }
       return false
     }
   }
@@ -1556,7 +1578,7 @@ const isForeignToForeignTransfer = (
     }
     updateConfig({ invoiceScriptUrl: nextUrl })
     setInvoiceScriptUrlInput('')
-    const written = await writeInvoiceUrlToSheet(nextUrl)
+    const written = await writeAppConfigToSheet({ invoiceScriptUrl: nextUrl })
     if (written) {
       showNotice({ kind: 'success', text: 'Web App URL 已儲存並寫入試算表' })
     } else if (!configRef.current.spreadsheetId.trim()) {
@@ -1592,7 +1614,7 @@ const isForeignToForeignTransfer = (
       updateConfig({ invoiceScriptUrl: url, invoiceTriggerToken: token })
       setInvoiceScriptUrlInput('')
       setInvoiceTokenInput('')
-      void writeInvoiceUrlToSheet(url)
+      void writeAppConfigToSheet({ invoiceScriptUrl: url })
     }
     if (!key.startsWith('inv_')) {
       showNotice({ kind: 'error', text: '金鑰格式不正確（應為 inv_ 開頭）' })
@@ -1608,7 +1630,9 @@ const isForeignToForeignTransfer = (
       })
       const data = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null
       if (!data?.ok) throw new Error(data?.error || 'Apps Script 無回應')
-      updateConfig({ invoiceKeySetAt: new Date().toISOString() })
+      const keySetAt = new Date().toISOString()
+      updateConfig({ invoiceKeySetAt: keySetAt })
+      void writeAppConfigToSheet({ invoiceKeySetAt: keySetAt }, true)
       setInvoiceKeyInput('')
       showNotice({ kind: 'success', text: '發票金鑰已更新至 Apps Script' })
     } catch (err) {
