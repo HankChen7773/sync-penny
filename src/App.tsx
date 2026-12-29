@@ -1797,10 +1797,13 @@ const isForeignToForeignTransfer = (
   }
 
   const handleToggleRecurringRule = async (ruleId: string) => {
+    const target = recurringRules.find((r) => r.id === ruleId)
     const nextRules = recurringRules.map((r) =>
       r.id === ruleId ? { ...r, isActive: !r.isActive } : r,
     )
     updateRecurringRules(nextRules)
+    const title = target ? (target.txType === 'transfer' ? '轉帳' : target.category) : ''
+    const actionLabel = target?.isActive ? '已暫停' : '已啟用'
     if (config.spreadsheetId.trim()) {
       const activeSession = await ensureGoogleAuthSession()
       if (activeSession) {
@@ -1816,9 +1819,11 @@ const isForeignToForeignTransfer = (
             kind: 'error',
             text: err instanceof Error ? err.message : '同步固定收支狀態失敗',
           })
+          return
         }
       }
     }
+    showNotice({ kind: 'success', text: `${actionLabel}「${title}」排程` })
   }
 
   const openEditRecurringRule = (rule: RecurringRule) => {
@@ -5557,7 +5562,7 @@ const isForeignToForeignTransfer = (
             <p className="helper">
               {confirmAction === 'signOut'
                 ? '登出後將清除目前的 Google 授權工作階段，需重新登入才能同步資料至雲端試算表。'
-                : '將清除瀏覽器本機暫存的未同步紀錄、帳戶、分類與帳本連結設定（Google 雲端試算表內的資料不會被刪除）。'}
+                : '將清除瀏覽器本機暫存的未同步紀錄、帳戶、分類、帳本連結設定與雲端發票同步設定（Google 雲端試算表內的資料不會被刪除）。'}
             </p>
             <div className="row-2">
               <button
