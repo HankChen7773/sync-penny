@@ -1770,12 +1770,6 @@ button, .badge, .virtual-capsule, .subtitle-badge, .icon-btn, .segmented button 
   align-items: center;
   gap: 6px;
 }
-.date-range-label {
-  font-size: 0.82rem;
-  font-weight: 600;
-  color: #94a3b8;
-  flex: none;
-}
 .date-range-sep {
   color: #94a3b8;
   font-size: 0.82rem;

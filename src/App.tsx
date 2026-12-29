@@ -2849,7 +2849,6 @@ const isForeignToForeignTransfer = (
             </div>
           ) : (
             <div className="date-range-row">
-              <span className="date-range-label">區間</span>
               <input
                 type="date"
                 className="range-input range-input-tall"
@@ -3813,7 +3812,6 @@ const isForeignToForeignTransfer = (
             )}
 
             <div className="date-range-row">
-              <span className="date-range-label">區間</span>
               <input
                 type="date"
                 className="range-input"
@@ -4080,7 +4078,6 @@ const isForeignToForeignTransfer = (
             )}
 
             <div className="date-range-row">
-              <span className="date-range-label">區間</span>
               <input
                 type="date"
                 className="range-input"
@@ -5451,40 +5448,39 @@ const isForeignToForeignTransfer = (
                       className="tx-item tx-item-clickable"
                       onClick={() => openEditRecurringRule(rule)}
                     >
-                      <div className="tx-left">
-                        <div className="tx-title">
-                          <span
-                            className={`status-dot ${rule.isActive ? 'on' : 'off'}`}
-                            title={rule.isActive ? '啟用中' : '已暫停'}
-                            aria-label={rule.isActive ? '啟用中' : '已暫停'}
-                          />
-                          <span>{rule.txType === 'transfer' ? '轉帳' : rule.category}</span>
-                          <span className="tx-account-tag">({accountLabel})</span>
-                        </div>
-                        <div className="tx-meta">
-                          {rule.dayOfMonth ? `每月 ${rule.dayOfMonth} 日` : '手動觸發'}
-                          {rule.lastPostedMonth ? ` · 上次入帳 ${rule.lastPostedMonth}` : ' · 尚未入帳'}
-                        </div>
-                      </div>
-                      <div className="tx-right" style={{ gap: '6px' }}>
-                        <span className={`tx-amount ${rule.txType}`}>
-                          {rule.txType === 'expense' ? '-' : rule.txType === 'income' ? '+' : '⇄ '}
-                          {formatMoney(
-                            rule.amount,
-                            accountsById.get(rule.accountId)?.currency,
-                          )}
-                        </span>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: '4px' }}>
+                      <div className="tx-card-body">
+                        <div className="tx-card-head" style={{ alignItems: 'center' }}>
+                          <div className="tx-title" style={{ flex: 1, minWidth: 0 }}>
+                            <span
+                              className={`status-dot ${rule.isActive ? 'on' : 'off'}`}
+                              title={rule.isActive ? '啟用中' : '已暫停'}
+                              aria-label={rule.isActive ? '啟用中' : '已暫停'}
+                            />
+                            <span>{rule.txType === 'transfer' ? '轉帳' : rule.category}</span>
+                          </div>
+                          <span className={`tx-amount ${rule.txType}`}>
+                            {rule.txType === 'expense' ? '-' : rule.txType === 'income' ? '+' : '⇄ '}
+                            {formatMoney(
+                              rule.amount,
+                              accountsById.get(rule.accountId)?.currency,
+                            )}
+                          </span>
                           <button
                             type="button"
                             className="btn btn-primary btn-sm"
-                            style={{ padding: '4px 8px', fontSize: '0.72rem' }}
+                            style={{ padding: '4px 8px', fontSize: '0.72rem', flex: '0 0 auto' }}
                             disabled={busy}
                             onClick={(e) => { e.stopPropagation(); void handleTriggerRecurringRule(rule) }}
                           >
                             立即記帳
                           </button>
                         </div>
+                        <div className="tx-meta">({accountLabel})</div>
+                        <div className="tx-meta">
+                          {rule.dayOfMonth ? `每月 ${rule.dayOfMonth} 日` : '手動觸發'}
+                          {rule.lastPostedMonth ? ` · 上次入帳 ${rule.lastPostedMonth}` : ' · 尚未入帳'}
+                        </div>
+                        {rule.note && <div className="tx-meta tx-note-full">{rule.note}</div>}
                       </div>
                     </div>
                   )
