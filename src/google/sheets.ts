@@ -1109,3 +1109,54 @@ export async function updateCloudInvoiceInSheet(
   )
   return true
 }
+
+export const APP_CONFIG_TAB = 'AppConfig'
+export const APP_CONFIG_HEADERS = ['設定鍵', '設定值']
+
+/** 讀取 AppConfig 分頁的鍵值設定（分頁不存在或讀取失敗回傳空物件）。 */
+export async function fetchAppConfigFromSheet(
+  accessToken: string,
+  spreadsheetId: string,
+): Promise<Record<string, string>> {
+  const range = `${APP_CONFIG_TAB}!A2:B100`
+  const res = await fetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+  )
+  if (!res.ok) return {}
+  const data = (await res.json().catch(() => ({}))) as { values?: string[][] }
+  const result: Record<string, string> = {}
+  for (const row of data.values ?? []) {
+    if (row[0]) result[row[0]] = row[1] || ''
+  }
+  return result
+}
+
+/** 將鍵值設定合併寫入 AppConfig 分頁（保留既有其他鍵）。 */
+export async function syncAppConfigToSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  entries: Record<string, string>,
+): Promise<void> {
+  await ensureSheetTabExists(accessToken, spreadsheetId, APP_CONFIG_TAB)
+  const existing = await fetchAppConfigFromSheet(accessToken, spreadsheetId)
+  const merged = { ...existing, ...entries }
+  const rows = Object.entries(merged).map(([key, value]) => [key, value])
+  const range = `${APP_CONFIG_TAB}!A1:B${rows.length + 1}`
+  const res = await fetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=RAW`,
+    {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        range,
+        majorDimension: 'ROWS',
+        values: [APP_CONFIG_HEADERS, ...rows],
+      }),
+    },
+  )
+  await parseGoogleResponse(res)
+}

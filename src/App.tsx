@@ -21,6 +21,7 @@ import {
   appendTransactionsToSheet,
   deleteTransactionsFromSheet,
   fetchAccountsFromSheet,
+  fetchAppConfigFromSheet,
   fetchCloudInvoicesFromSheet,
   fetchCategoriesFromSheet,
   fetchRecurringFromSheet,
@@ -28,6 +29,7 @@ import {
   findOrCreateSyncPennySpreadsheet,
   renameCategoryInTransactionsSheet,
   syncAccountsToSheet,
+  syncAppConfigToSheet,
   syncSummaryToSheet,
   syncCategoriesToSheet,
   syncRecurringToSheet,
@@ -277,6 +279,7 @@ function App() {
     migrateRecurringAccountRefs(accounts, loadRecurringRules()),
   )
   const [config, setConfig] = useState<SyncConfig>(() => loadSyncConfig())
+  const configRef = useRef(config)
   const [cloudInvoices, setCloudInvoices] = useState<CloudInvoice[]>(() => loadCloudInvoices())
   const updateCloudInvoices = (list: CloudInvoice[]) => {
     setCloudInvoices(list)
@@ -950,11 +953,10 @@ const isForeignToForeignTransfer = (
   }
 
   const updateConfig = (patch: Partial<SyncConfig>) => {
-    setConfig((prev) => {
-      const next = { ...prev, ...patch }
-      saveSyncConfig(next)
-      return next
-    })
+    const next = { ...configRef.current, ...patch }
+    configRef.current = next
+    saveSyncConfig(next)
+    setConfig(next)
   }
 
   const updateTransactions = (next: Transaction[]) => {
@@ -1285,7 +1287,9 @@ const isForeignToForeignTransfer = (
     setAccounts(freshAccounts)
     setCategoriesList(freshCategories)
     setRecurringRules([])
-    setConfig(loadSyncConfig())
+    const freshConfig = loadSyncConfig()
+    configRef.current = freshConfig
+    setConfig(freshConfig)
     setAccountId(freshAccounts[0]?.id || '')
     setToAccountId(freshAccounts[0]?.id || '')
     setCategory(firstSelectableCategoryName(freshCategories, 'expense'))
@@ -1355,7 +1359,7 @@ const isForeignToForeignTransfer = (
     setBusy(true)
     if (!silent) setNotice(null)
     try {
-      const [remoteTx, remoteAccounts, remoteCategories, remoteRecurring, remoteCloudInvoices] = await Promise.all([
+      const [remoteTx, remoteAccounts, remoteCategories, remoteRecurring, remoteCloudInvoices, remoteAppConfig] = await Promise.all([
         fetchTransactionsFromSheet(
           activeSession.accessToken,
           config.spreadsheetId.trim(),
@@ -1381,7 +1385,19 @@ const isForeignToForeignTransfer = (
           config.spreadsheetId.trim(),
           config.cloudInvoicesSheetName?.trim() || 'CloudInvoices',
         ).catch(() => [] as CloudInvoice[]),
+        fetchAppConfigFromSheet(activeSession.accessToken, config.spreadsheetId.trim()).catch(
+          () => ({}) as Record<string, string>,
+        ),
       ])
+      // 發票 Web App URL 以試算表 AppConfig 為準自動讀回；試算表沒有而本機有時補寫上去
+      const remoteInvoiceUrl = remoteAppConfig.invoiceScriptUrl?.trim() || ''
+      if (remoteInvoiceUrl && remoteInvoiceUrl !== configRef.current.invoiceScriptUrl) {
+        updateConfig({ invoiceScriptUrl: remoteInvoiceUrl })
+      } else if (!remoteInvoiceUrl && configRef.current.invoiceScriptUrl?.trim()) {
+        void syncAppConfigToSheet(activeSession.accessToken, config.spreadsheetId.trim(), {
+          invoiceScriptUrl: configRef.current.invoiceScriptUrl.trim(),
+        }).catch(() => {})
+      }
       updateCloudInvoices(remoteCloudInvoices)
 
       if (remoteAccounts.length > 0) {
@@ -1436,11 +1452,11 @@ const isForeignToForeignTransfer = (
   }
 
   const triggerInvoiceSync = async (force = false) => {
-    const url = config.invoiceScriptUrl?.trim()
-    const token = config.invoiceTriggerToken?.trim()
+    const url = configRef.current.invoiceScriptUrl?.trim()
+    const token = configRef.current.invoiceTriggerToken?.trim()
     if (!url || !token || invoiceSyncInFlightRef.current) return
-    if (!force && config.invoiceLastSyncAt) {
-      const last = new Date(config.invoiceLastSyncAt).getTime()
+    if (!force && configRef.current.invoiceLastSyncAt) {
+      const last = new Date(configRef.current.invoiceLastSyncAt).getTime()
       if (Number.isFinite(last) && Date.now() - last < 60 * 60 * 1000) return
     }
     invoiceSyncInFlightRef.current = true
@@ -1464,7 +1480,7 @@ const isForeignToForeignTransfer = (
         notify({ kind: 'error', text: `雲端發票同步失敗：${data?.error || 'Apps Script 無回應'}` })
         return
       }
-      updateConfig({ ...config, invoiceLastSyncAt: new Date().toISOString() })
+      updateConfig({ invoiceLastSyncAt: new Date().toISOString() })
       if ((data.added ?? 0) > 0) {
         notify({ kind: 'success', text: `雲端發票同步完成，新增 ${data.added} 筆未入帳發票` })
       } else if (force) {
@@ -1505,14 +1521,33 @@ const isForeignToForeignTransfer = (
     window.location.replace(url.toString())
   }
 
-  const handleSaveInvoiceSettings = () => {
+  const handleSaveInvoiceSettings = async () => {
+    const nextUrl = invoiceScriptUrlInput.trim() || configRef.current.invoiceScriptUrl
     updateConfig({
-      ...config,
-      invoiceScriptUrl: invoiceScriptUrlInput.trim() || config.invoiceScriptUrl,
-      invoiceTriggerToken: invoiceTokenInput.trim() || config.invoiceTriggerToken,
+      invoiceScriptUrl: nextUrl,
+      invoiceTriggerToken: invoiceTokenInput.trim() || configRef.current.invoiceTriggerToken,
     })
     setInvoiceScriptUrlInput('')
     setInvoiceTokenInput('')
+    // URL 同步寫入試算表 AppConfig，清除本機快取後登入即可自動讀回，只需重輸觸發密鑰
+    if (nextUrl?.trim() && configRef.current.spreadsheetId.trim()) {
+      const activeSession = await ensureGoogleAuthSession()
+      if (activeSession) {
+        try {
+          await syncAppConfigToSheet(activeSession.accessToken, configRef.current.spreadsheetId.trim(), {
+            invoiceScriptUrl: nextUrl.trim(),
+          })
+          showNotice({ kind: 'success', text: '雲端發票同步設定已儲存，Web App URL 已寫入試算表' })
+          return
+        } catch (err) {
+          showNotice({
+            kind: 'error',
+            text: `設定已存本機，但 URL 寫入試算表失敗：${err instanceof Error ? err.message : '未知錯誤'}`,
+          })
+          return
+        }
+      }
+    }
     showNotice({ kind: 'success', text: '雲端發票同步設定已儲存' })
   }
 
@@ -4945,7 +4980,9 @@ const isForeignToForeignTransfer = (
                 <h2 className="card-title" style={{ marginBottom: '4px' }}>雲端發票同步</h2>
                 <p className="helper" style={{ marginBottom: 0 }}>
                   {config.invoiceScriptUrl
-                    ? `已設定 Web App${config.invoiceLastSyncAt ? `，上次同步 ${new Date(config.invoiceLastSyncAt).toLocaleString('zh-TW')}` : ''}。`
+                    ? config.invoiceTriggerToken
+                      ? `已設定 Web App${config.invoiceLastSyncAt ? `，上次同步 ${new Date(config.invoiceLastSyncAt).toLocaleString('zh-TW')}` : ''}。`
+                      : '已設定 Web App，尚未輸入觸發密鑰（點管理輸入）。'
                     : '尚未設定 Web App URL。'}
                 </p>
               </div>
@@ -4956,7 +4993,13 @@ const isForeignToForeignTransfer = (
                   title="立即同步發票"
                   aria-label="立即同步發票"
                   disabled={busy || !config.invoiceScriptUrl}
-                  onClick={() => triggerInvoiceSync(true)}
+                  onClick={() => {
+                    if (!config.invoiceTriggerToken) {
+                      showNotice({ kind: 'error', text: '尚未輸入觸發密鑰，請點管理輸入後儲存' })
+                      return
+                    }
+                    void triggerInvoiceSync(true)
+                  }}
                 >
                   <RefreshIcon />
                 </button>
@@ -5143,7 +5186,9 @@ const isForeignToForeignTransfer = (
             進入服務時自動透過 Apps Script 撈取發票存摺載具發票到 CloudInvoices 分頁
             （分類固定「載具匯入」，未入帳項目會顯示在明細列表）。
             {config.invoiceScriptUrl
-              ? ` 已設定 Web App${config.invoiceLastSyncAt ? `，上次同步 ${new Date(config.invoiceLastSyncAt).toLocaleString('zh-TW')}` : ''}。`
+              ? config.invoiceTriggerToken
+                ? ` 已設定 Web App${config.invoiceLastSyncAt ? `，上次同步 ${new Date(config.invoiceLastSyncAt).toLocaleString('zh-TW')}` : ''}。`
+                : ' 已設定 Web App，尚未輸入觸發密鑰。'
               : ' 尚未設定 Web App URL。'}
           </p>
           <div className="field">
