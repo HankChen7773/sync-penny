@@ -221,6 +221,17 @@ const PlayIcon = () => (
     <path d="M6 4l14 8-14 8Z" />
   </svg>
 )
+const PowerIcon = () => (
+  <svg {...iconProps}>
+    <path d="M12 2v10" />
+    <path d="M18.4 6.6a9 9 0 1 1-12.8 0" />
+  </svg>
+)
+const ManualIcon = () => (
+  <svg {...iconProps}>
+    <path d="M4 3l7.5 18 2.3-7.2L21 11.5z" />
+  </svg>
+)
 
 const SettingsIcon = () => (
   <svg {...iconProps}>
@@ -275,6 +286,7 @@ function App() {
   const [invoiceTokenInput, setInvoiceTokenInput] = useState('')
   const [invoiceKeyInput, setInvoiceKeyInput] = useState('')
   const invoiceSyncInFlightRef = useRef(false)
+  const [invoiceSyncing, setInvoiceSyncing] = useState(false)
   const [authSession, setAuthSession] = useState<AuthSession | null>(() => loadAuthSession())
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<{ id: number; kind: NoticeKind; text: string } | null>(
@@ -287,6 +299,12 @@ function App() {
     noticeSeqRef.current += 1
     const id = noticeSeqRef.current
     setNotice({ id, ...n })
+    setNoticeLog((prev) => [{ id, kind: n.kind, text: n.text, at: new Date() }, ...prev])
+  }
+  // 只記錄到設定頁提示紀錄、不跳 toast（發票自動背景同步用）
+  const logNotice = (n: { kind: NoticeKind; text: string }) => {
+    noticeSeqRef.current += 1
+    const id = noticeSeqRef.current
     setNoticeLog((prev) => [{ id, kind: n.kind, text: n.text, at: new Date() }, ...prev])
   }
   // 提示 5 秒自動消失
@@ -1426,6 +1444,9 @@ const isForeignToForeignTransfer = (
       if (Number.isFinite(last) && Date.now() - last < 60 * 60 * 1000) return
     }
     invoiceSyncInFlightRef.current = true
+    setInvoiceSyncing(true)
+    // 手動立即同步跳 toast；自動背景同步只記錄到設定頁提示紀錄
+    const notify = force ? showNotice : logNotice
     if (force) showNotice({ kind: 'info', text: '雲端發票同步中…' })
     try {
       const res = await fetch(url, {
@@ -1440,23 +1461,24 @@ const isForeignToForeignTransfer = (
         error?: string
       } | null
       if (!data?.ok) {
-        showNotice({ kind: 'error', text: `雲端發票同步失敗：${data?.error || 'Apps Script 無回應'}` })
+        notify({ kind: 'error', text: `雲端發票同步失敗：${data?.error || 'Apps Script 無回應'}` })
         return
       }
       updateConfig({ ...config, invoiceLastSyncAt: new Date().toISOString() })
       if ((data.added ?? 0) > 0) {
-        showNotice({ kind: 'success', text: `雲端發票同步完成，新增 ${data.added} 筆未入帳發票` })
+        notify({ kind: 'success', text: `雲端發票同步完成，新增 ${data.added} 筆未入帳發票` })
       } else if (force) {
         showNotice({ kind: 'info', text: '雲端發票同步完成，沒有新發票' })
       }
       await pullFromSheet(true)
     } catch (err) {
-      showNotice({
+      notify({
         kind: 'error',
         text: err instanceof Error ? `雲端發票同步失敗：${err.message}` : '雲端發票同步失敗',
       })
     } finally {
       invoiceSyncInFlightRef.current = false
+      setInvoiceSyncing(false)
     }
   }
 
@@ -4922,15 +4944,27 @@ const isForeignToForeignTransfer = (
                     : '尚未設定 Web App URL。'}
                 </p>
               </div>
-              <button
-                type="button"
-                className="icon-btn icon-btn-primary"
-                title="管理雲端發票同步"
-                aria-label="管理雲端發票同步"
-                onClick={() => setShowInvoiceModal(true)}
-              >
-                <SettingsIcon />
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flex: '0 0 auto' }}>
+                <button
+                  type="button"
+                  className={`icon-btn sync-icon-btn ${invoiceSyncing ? 'active' : ''}`}
+                  title="立即同步發票"
+                  aria-label="立即同步發票"
+                  disabled={busy || !config.invoiceScriptUrl}
+                  onClick={() => triggerInvoiceSync(true)}
+                >
+                  <RefreshIcon />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn icon-btn-primary"
+                  title="管理雲端發票同步"
+                  aria-label="管理雲端發票同步"
+                  onClick={() => setShowInvoiceModal(true)}
+                >
+                  <SettingsIcon />
+                </button>
+              </div>
             </div>
           </section>
 
@@ -5131,14 +5165,6 @@ const isForeignToForeignTransfer = (
           <div style={{ display: 'flex', gap: '8px' }}>
             <button type="button" className="btn btn-primary btn-sm" onClick={handleSaveInvoiceSettings}>
               儲存設定
-            </button>
-            <button
-              type="button"
-              className="btn btn-outline btn-sm"
-              disabled={busy || !config.invoiceScriptUrl}
-              onClick={() => triggerInvoiceSync(true)}
-            >
-              立即同步發票
             </button>
           </div>
           <div className="field" style={{ marginTop: '12px' }}>
@@ -5451,11 +5477,28 @@ const isForeignToForeignTransfer = (
                       <div className="tx-card-body">
                         <div className="tx-card-head" style={{ alignItems: 'center' }}>
                           <div className="tx-title" style={{ flex: 1, minWidth: 0 }}>
-                            <span
-                              className={`status-dot ${rule.isActive ? 'on' : 'off'}`}
-                              title={rule.isActive ? '啟用中' : '已暫停'}
-                              aria-label={rule.isActive ? '啟用中' : '已暫停'}
-                            />
+                            {rule.dayOfMonth ? (
+                              <button
+                                type="button"
+                                className={`recurring-switch-btn ${rule.isActive ? 'on' : 'off'}`}
+                                title={rule.isActive ? '啟用中，點擊暫停' : '已暫停，點擊啟用'}
+                                aria-label={rule.isActive ? '暫停此排程' : '啟用此排程'}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  void handleToggleRecurringRule(rule.id)
+                                }}
+                              >
+                                <PowerIcon />
+                              </button>
+                            ) : (
+                              <span
+                                className="recurring-manual-indicator"
+                                title="手動觸發"
+                                aria-label="手動觸發"
+                              >
+                                <ManualIcon />
+                              </span>
+                            )}
                             <span>{rule.txType === 'transfer' ? '轉帳' : rule.category}</span>
                           </div>
                           <span className={`tx-amount ${rule.txType}`}>

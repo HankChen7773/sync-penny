@@ -1795,3 +1795,50 @@ button, .badge, .virtual-capsule, .subtitle-badge, .icon-btn, .segmented button 
   height: 38px;
   font-size: 0.82rem;
 }
+
+/* 設定頁立即同步發票 icon 按鈕：同步中亮燈、完成熄燈 */
+.sync-icon-btn {
+  width: 36px;
+  height: 36px;
+}
+.sync-icon-btn.active {
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.85);
+}
+
+/* 固定排程啟停開關與手動排程指示 */
+.recurring-switch-btn {
+  width: 26px;
+  height: 26px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(30, 41, 59, 0.7);
+  cursor: pointer;
+  padding: 0;
+}
+.recurring-switch-btn.on {
+  color: #34d399;
+  border-color: rgba(52, 211, 153, 0.55);
+  background: rgba(52, 211, 153, 0.14);
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.55);
+}
+.recurring-switch-btn.off {
+  color: #f87171;
+  border-color: rgba(248, 113, 113, 0.4);
+  background: rgba(248, 113, 113, 0.08);
+}
+.recurring-manual-indicator {
+  width: 26px;
+  height: 26px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  border: 1px dashed rgba(148, 163, 184, 0.35);
+  background: transparent;
+  color: #64748b;
+}
