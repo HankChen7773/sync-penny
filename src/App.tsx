@@ -644,9 +644,14 @@ const isForeignToForeignTransfer = (
     }
 
     const startTimer = window.setTimeout(trySilentRestore, 200)
+    // iOS 會擋無使用者手勢的授權彈窗：開 App 時的靜默恢復若被擋，
+    // 第一次觸碰畫面（手勢成立）時再試一次，不必等切換頁面觸發同步
+    const onFirstGesture = () => trySilentRestore()
+    window.addEventListener('pointerdown', onFirstGesture, { once: true })
     return () => {
       cancelled = true
       window.clearTimeout(startTimer)
+      window.removeEventListener('pointerdown', onFirstGesture)
     }
   }, [authSession, isSheetConfigured, config.clientId])
 
@@ -816,10 +821,10 @@ const isForeignToForeignTransfer = (
   const [scrollToTodayTick, setScrollToTodayTick] = useState(0)
 
   useEffect(() => {
-    if (scrollToTodayTick === 0 || tab !== 'list') return
+    if (tab !== 'list') return
     const timer = window.setTimeout(() => {
       todayDayBtnRef.current?.scrollIntoView({
-        behavior: 'smooth',
+        behavior: scrollToTodayTick === 0 ? 'auto' : 'smooth',
         inline: 'center',
         block: 'nearest',
       })
