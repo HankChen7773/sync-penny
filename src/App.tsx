@@ -621,9 +621,10 @@ const isForeignToForeignTransfer = (
 
     let cancelled = false
     let attempts = 0
+    let inFlight = false
 
     const trySilentRestore = () => {
-      if (cancelled) return
+      if (cancelled || inFlight) return
       if (!isGisLoaded()) {
         attempts += 1
         if (attempts < 10) {
@@ -631,6 +632,7 @@ const isForeignToForeignTransfer = (
         }
         return
       }
+      inFlight = true
       void requestGoogleAccessToken(config.clientId, { silent: true })
         .then((session) => {
           if (cancelled) return
@@ -639,19 +641,25 @@ const isForeignToForeignTransfer = (
           setAuthSession(session)
         })
         .catch(() => {
-          // 若瀏覽器封鎖背景視窗或已登出 Google，將於下次使用者操作時自動連線
+          // 若瀏覽器封鎖背景視窗或已登出 Google，將於下次點擊時自動連線
+        })
+        .finally(() => {
+          inFlight = false
         })
     }
 
     const startTimer = window.setTimeout(trySilentRestore, 200)
-    // iOS 會擋無使用者手勢的授權彈窗：開 App 時的靜默恢復若被擋，
-    // 第一次觸碰畫面（手勢成立）時再試一次，不必等切換頁面觸發同步
-    const onFirstGesture = () => trySilentRestore()
-    window.addEventListener('pointerdown', onFirstGesture, { once: true })
+    // iOS 會擋無使用者手勢的授權彈窗，pointerdown 不算彈窗手勢、click 才算：
+    // 開 App 時的靜默恢復若被擋，之後每次點擊都同步重試（成功後 effect 清除監聽），
+    // 不必等切換頁面。GIS 未載入時不消耗機會，下次點擊再試。
+    const onGesture = () => {
+      if (isGisLoaded()) trySilentRestore()
+    }
+    window.addEventListener('click', onGesture)
     return () => {
       cancelled = true
       window.clearTimeout(startTimer)
-      window.removeEventListener('pointerdown', onFirstGesture)
+      window.removeEventListener('click', onGesture)
     }
   }, [authSession, isSheetConfigured, config.clientId])
 
