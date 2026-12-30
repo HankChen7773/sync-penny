@@ -354,6 +354,8 @@ function App() {
   const [adminTokenGenerated, setAdminTokenGenerated] = useState(false)
   const [originalAdminTokenInput, setOriginalAdminTokenInput] = useState('')
   const [scriptAdminSet, setScriptAdminSet] = useState<boolean | null>(null)
+  const [scriptKeySet, setScriptKeySet] = useState<boolean | null>(null)
+  const [invoiceStatusLoading, setInvoiceStatusLoading] = useState(false)
   const invoiceSyncInFlightRef = useRef(false)
   const [invoiceSyncing, setInvoiceSyncing] = useState(false)
   const [authSession, setAuthSession] = useState<AuthSession | null>(() => loadAuthSession())
@@ -1860,14 +1862,18 @@ const isForeignToForeignTransfer = (
   /** 雲端發票整合儲存：有輸入的欄位才處理；產生的密鑰寫入 Apps Script，手動輸入的同步密鑰只存本機 */
   const queryInvoiceScriptStatus = async () => {
     if (!configRef.current.invoiceScriptUrl || !configRef.current.invoiceTriggerToken) return
+    setInvoiceStatusLoading(true)
     try {
       const data = (await postToScript({
         token: configRef.current.invoiceTriggerToken,
         action: 'status',
-      })) as { adminSet?: boolean }
+      })) as { adminSet?: boolean; keySet?: boolean }
       if (typeof data.adminSet === 'boolean') setScriptAdminSet(data.adminSet)
+      if (typeof data.keySet === 'boolean') setScriptKeySet(data.keySet)
     } catch {
       // 舊版 Code.gs 無 status action 或連線失敗時，維持以本機紀錄判斷
+    } finally {
+      setInvoiceStatusLoading(false)
     }
   }
 
@@ -5875,7 +5881,7 @@ const isForeignToForeignTransfer = (
                 type={adminTokenGenerated ? 'text' : 'password'}
                 disabled={adminTokenGenerated}
                 autoComplete="off"
-                placeholder={(scriptAdminSet ?? Boolean(config.invoiceAdminSetAt)) ? '已設定（換金鑰時輸入）' : '未設定（按產生並保管）'}
+                placeholder={(scriptAdminSet ?? Boolean(config.invoiceAdminSetAt)) ? '已設定（換金鑰時輸入）' : invoiceStatusLoading ? '載入中 ...' : '未設定（按產生並保管）'}
                 value={adminTokenInput}
                 onChange={(e) => setAdminTokenInput(e.target.value)}
               />
@@ -5922,7 +5928,7 @@ const isForeignToForeignTransfer = (
               id="invoice-key"
               className="input"
               type="password"
-              placeholder={config.invoiceKeySetAt ? '已設定（重新輸入儲存可更新）' : '未設定（重新輸入儲存可更新）'}
+              placeholder={(scriptKeySet ?? Boolean(config.invoiceKeySetAt)) ? '已設定（重新輸入儲存可更新）' : invoiceStatusLoading ? '載入中 ...' : '未設定（重新輸入儲存可更新）'}
               value={invoiceKeyInput}
               onChange={(e) => setInvoiceKeyInput(e.target.value)}
             />
