@@ -339,19 +339,19 @@ function App() {
   // 全服務同步序列化佇列：pull/push/發票同步一次只跑一個；
   // navigator.locks 做跨分頁互斥（Safari 分頁與主畫面 PWA 同開不互相覆蓋）
   const syncQueueRef = useRef<Promise<unknown>>(Promise.resolve())
-  const syncQueueDepthRef = useRef(0)
-  const enqueueSync = <T,>(task: () => Promise<T>): Promise<T> => {
-    if (syncQueueDepthRef.current > 0) return task() // 已在佇列內，避免巢狀死結
+  // 巢狀呼叫必須明確標記 nested：只有「已在佇列任務內、且被該任務 await」
+  // 的呼叫才可直接執行；獨立的外部呼叫一律排隊取鎖，不可用深度判斷
+  // （深度分不出巢狀與併發外部呼叫，會讓併發呼叫繞過佇列與跨分頁鎖）
+  const enqueueSync = <T,>(
+    task: () => Promise<T>,
+    options?: { nested?: boolean },
+  ): Promise<T> => {
+    if (options?.nested) return task()
     const runTask = async (): Promise<T> => {
-      syncQueueDepthRef.current += 1
-      try {
-        if (typeof navigator !== 'undefined' && 'locks' in navigator) {
-          return await navigator.locks.request('syncpenny-sync', task)
-        }
-        return await task()
-      } finally {
-        syncQueueDepthRef.current -= 1
+      if (typeof navigator !== 'undefined' && 'locks' in navigator) {
+        return await navigator.locks.request('syncpenny-sync', task)
       }
+      return await task()
     }
     const run = syncQueueRef.current.then(runTask, runTask)
     syncQueueRef.current = run.catch(() => undefined)
@@ -1277,6 +1277,7 @@ const isForeignToForeignTransfer = (
     sheetId: string,
     txSheetName: string,
     recSheetName: string,
+    nestedInSyncQueue = false,
   ): Promise<{
     postedCount: number
     updatedTransactions: Transaction[]
@@ -1419,7 +1420,7 @@ const isForeignToForeignTransfer = (
               recurringRef.current,
             )
             if (recurringVersion > 0) clearMasterDirtyUpTo('recurring', recurringVersion)
-          })
+          }, { nested: nestedInSyncQueue })
         } catch {
           // 若網路或授權暫時失敗，已先保存在本地待同步
         }
@@ -1916,6 +1917,7 @@ const isForeignToForeignTransfer = (
         appConfigPatch.invoiceAdminSetAt = configRef.current.invoiceAdminSetAt
       }
       if (appConfigReadOk && Object.keys(appConfigPatch).length > 0 && !isStorageCorrupted()) {
+        // 不標 nested：排在 pull 之後執行，不與 pull 後半段併發（void 不 await，無死結）
         void enqueueSync(() =>
           syncAppConfigToSheet(
             activeSession.accessToken,
@@ -1960,6 +1962,7 @@ const isForeignToForeignTransfer = (
         config.spreadsheetId.trim(),
         config.sheetName.trim() || 'Transactions',
         config.recurringSheetName?.trim() || 'Recurring',
+        true, // 已在 pull 的佇列任務內，巢狀直接執行避免死結
       )
 
       // pull 復原成功：解除本機損壞凍結
@@ -2147,14 +2150,23 @@ const isForeignToForeignTransfer = (
     }
   }
 
-  // 發票儲存已完成步驟（部分成功重試跳過已完成的管理密鑰寫入）
-  const invoiceSaveProgressRef = useRef<{ adminWrittenValue: string }>({ adminWrittenValue: '' })
+  // 發票儲存已完成步驟（部分成功重試跳過已完成的管理密鑰寫入；
+  // firstActivationPending 讓首次啟用在管理密鑰寫入後、自動置換完成前，
+  // 重試仍沿用首次流程，不被原管理密鑰欄位卡死）
+  const invoiceSaveProgressRef = useRef<{ adminWrittenValue: string; firstActivationPending: boolean }>({
+    adminWrittenValue: '',
+    firstActivationPending: false,
+  })
   const handleSaveInvoiceSettings = async () => {
     const nextUrl = invoiceScriptUrlInput.trim()
     const syncInput = invoiceTokenInput.trim()
     const adminInput = adminTokenInput.trim()
     const keyInput = invoiceKeyInput.trim()
-    const firstActivation = scriptAdminSet === false
+    const firstActivation =
+      scriptAdminSet === false || invoiceSaveProgressRef.current.firstActivationPending
+    if (firstActivation && adminTokenGenerated) {
+      invoiceSaveProgressRef.current.firstActivationPending = true
+    }
     if (nextUrl && !isValidScriptUrl(nextUrl)) {
       showNotice({ kind: 'error', text: 'Web App URL 格式不正確（應為 script.google.com/macros/s/.../exec）' })
       return
@@ -2246,6 +2258,7 @@ const isForeignToForeignTransfer = (
         if (!done.some((d) => d.startsWith('同步密鑰'))) done.push('同步密鑰')
       }
       invoiceSaveProgressRef.current.adminWrittenValue = ''
+      invoiceSaveProgressRef.current.firstActivationPending = false
       setInvoiceScriptUrlInput('')
       setInvoiceTokenInput('')
       setAdminTokenInput('')
@@ -3590,18 +3603,22 @@ const isForeignToForeignTransfer = (
 
     // 本機交易更名並標 pendingUpdate（遠端 bulk 更名成功後清除；失敗可由待同步重試）
     let localUpdatedCount = 0
-    const renamedIds = new Set<string>()
+    // 更名前已同步、且更名後內容快照未再變動者，bulk 成功後才可清 pendingUpdate；
+    // 原本就 pendingUpdate（另有修改待同步）者保留標記，待刪除者完全不碰（避免復活）
+    const clearableSnapshots = new Map<string, string>()
     const nextTransactions = transactionsRef.current.map((tx) => {
       if (tx.type === target.txType && tx.category === target.name) {
-        localUpdatedCount += 1
-        renamedIds.add(tx.id)
         const state = tx.syncState ?? (tx.synced ? 'synced' : 'pendingCreate')
-        return {
+        if (state === 'pendingDelete') return tx
+        localUpdatedCount += 1
+        const renamed = {
           ...tx,
           category: trimmed,
           synced: false,
           syncState: state === 'pendingCreate' ? ('pendingCreate' as const) : ('pendingUpdate' as const),
         }
+        if (state === 'synced') clearableSnapshots.set(tx.id, JSON.stringify(renamed))
+        return renamed
       }
       return tx
     })
@@ -3660,10 +3677,10 @@ const isForeignToForeignTransfer = (
       })
       clearMasterDirtyUpTo('categories', catVersion)
       if (recVersion > 0) clearMasterDirtyUpTo('recurring', recVersion)
-      // bulk 更名成功：清除本機 pendingUpdate 標記（內容未再變動者）
+      // bulk 更名成功：只清「更名前已同步且內容未再變動」者的 pendingUpdate
       updateTransactions(
         transactionsRef.current.map((t) =>
-          renamedIds.has(t.id) && t.category === trimmed && t.syncState === 'pendingUpdate'
+          clearableSnapshots.get(t.id) === JSON.stringify(t)
             ? { ...t, synced: true, syncState: 'synced' as const }
             : t,
         ),
@@ -6415,11 +6432,19 @@ const isForeignToForeignTransfer = (
                 adminTokenGenerated ||
                 invoiceKeyInput.trim(),
             )
-            const missingOriginal = adminTokenGenerated && adminConfigured && !originalAdminTokenInput.trim()
+            // 首次啟用進行中（管理密鑰已寫入、自動置換未完成）不要求原管理密鑰：
+            // 新產生的那把就是第一把，沒有「原」密鑰可填
+            const firstActivationPending = invoiceSaveProgressRef.current.firstActivationPending
+            const adminAlreadyWritten =
+              invoiceSaveProgressRef.current.adminWrittenValue !== '' &&
+              invoiceSaveProgressRef.current.adminWrittenValue === adminTokenInput.trim()
+            const showOriginalField =
+              adminTokenGenerated && adminConfigured && !firstActivationPending && !adminAlreadyWritten
+            const missingOriginal = showOriginalField && !originalAdminTokenInput.trim()
             const invalidFormat =
               (invoiceScriptUrlInput.trim() && !isValidScriptUrl(invoiceScriptUrlInput.trim())) ||
               (invoiceKeyInput.trim() && !invoiceKeyInput.trim().startsWith('inv_'))
-            const firstActivation = scriptAdminSet === false
+            const firstActivation = scriptAdminSet === false || firstActivationPending
             const ready =
               hasChange &&
               !missingOriginal &&
@@ -6438,7 +6463,7 @@ const isForeignToForeignTransfer = (
                     : '儲存'
             return (
               <div style={{ display: 'flex', gap: '6px', alignItems: 'center', marginTop: '16px' }}>
-                {adminTokenGenerated && adminConfigured && (
+                {showOriginalField && (
                   <input
                     className="input"
                     style={{ flex: 1, minWidth: 0 }}
@@ -6453,7 +6478,7 @@ const isForeignToForeignTransfer = (
                 <button
                   type="button"
                   className="btn btn-primary"
-                  style={adminTokenGenerated && adminConfigured ? { flex: '0 0 auto' } : { flex: 1, textAlign: 'center' }}
+                  style={showOriginalField ? { flex: '0 0 auto' } : { flex: 1, textAlign: 'center' }}
                   disabled={busy || !ready}
                   onClick={() => void handleSaveInvoiceSettings()}
                 >

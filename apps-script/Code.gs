@@ -31,10 +31,10 @@ function doPost(e) {
     return jsonOut({ ok: false, error: 'unknown action' });
   }
 
-  // 認證在取 lock 之前完成，失敗不佔鎖；status 只查狀態，完全不取 lock
-  if (authLockedOut()) {
-    return jsonOut({ ok: false, error: 'unauthorized' });
-  }
+  // 認證在取 lock 之前完成，失敗不佔鎖；status 只查狀態，完全不取 lock。
+  // 失敗計數依權限分級，且正確密鑰永遠放行：鎖定只拖慢錯誤猜測，
+  // 不硬拒合法請求，避免知道 URL 的人用錯誤密鑰阻斷屋主同步。
+  var authTier = action === 'sync' || action === 'status' ? 'low' : 'high';
   var adminToken = props.getProperty('ADMIN_TOKEN');
   var authorized;
   if (action === 'status') {
@@ -51,11 +51,15 @@ function doPost(e) {
       : action === 'setAdminToken' && tokenMatches(body.token, props.getProperty('TRIGGER_TOKEN'));
   }
   if (!authorized) {
-    recordAuthFailure();
+    recordAuthFailure(authTier);
+    // 超過該級門檻後錯誤嘗試加延遲拖慢猜測（不佔 lock）；正確密鑰不受影響
+    if (authLockedOut(authTier)) {
+      Utilities.sleep(authTier === 'high' ? 5000 : 2000);
+    }
     // 統一錯誤訊息，不洩漏管理密鑰是否已設定
     return jsonOut({ ok: false, error: 'unauthorized' });
   }
-  clearAuthFailures();
+  clearAuthFailures(authTier);
 
   if (action === 'status') {
     return jsonOut({
@@ -110,15 +114,17 @@ function tokenMatches(provided, expected) {
 }
 
 /*
- * 認證失敗計數：10 分鐘窗口內失敗達 10 次即鎖定，窗口內後續請求直接拒絕
- * （不睡覺佔執行緒、也不延長窗口，攻擊者無法靠持續失敗永久鎖死）。
- * 成功即清計數。窗口以首次失敗時間起算，存 CacheService。
+ * 認證失敗計數依權限分級：高權限（setKey/setSyncToken/setAdminToken）
+ * 10 分鐘窗口失敗達 10 次後，錯誤嘗試延遲 5 秒；低權限（sync/status）
+ * 門檻 30 次、延遲 2 秒。正確密鑰永遠放行（先驗證、後計數），
+ * 攻擊者無法靠錯誤請求硬鎖屋主；成功只清同級計數。
+ * 窗口以首次失敗時間起算、不延長，存 CacheService。
  */
-var AUTH_FAIL_LIMIT = 10;
 var AUTH_FAIL_WINDOW_SEC = 600;
+var AUTH_FAIL_LIMITS = { high: 10, low: 30 };
 
-function readAuthFailures() {
-  var raw = CacheService.getScriptCache().get('auth_fails');
+function readAuthFailures(tier) {
+  var raw = CacheService.getScriptCache().get('auth_fails_' + tier);
   if (!raw) return null;
   try {
     var parsed = JSON.parse(raw);
@@ -129,22 +135,22 @@ function readAuthFailures() {
   }
 }
 
-function authLockedOut() {
-  var fails = readAuthFailures();
-  return Boolean(fails && fails.n >= AUTH_FAIL_LIMIT);
+function authLockedOut(tier) {
+  var fails = readAuthFailures(tier);
+  return Boolean(fails && fails.n >= AUTH_FAIL_LIMITS[tier]);
 }
 
-function recordAuthFailure() {
-  var fails = readAuthFailures() || { n: 0, t: Date.now() };
+function recordAuthFailure(tier) {
+  var fails = readAuthFailures(tier) || { n: 0, t: Date.now() };
   fails.n += 1;
   var remainingSec = AUTH_FAIL_WINDOW_SEC - Math.floor((Date.now() - fails.t) / 1000);
   if (remainingSec > 0) {
-    CacheService.getScriptCache().put('auth_fails', JSON.stringify(fails), remainingSec);
+    CacheService.getScriptCache().put('auth_fails_' + tier, JSON.stringify(fails), remainingSec);
   }
 }
 
-function clearAuthFailures() {
-  CacheService.getScriptCache().remove('auth_fails');
+function clearAuthFailures(tier) {
+  CacheService.getScriptCache().remove('auth_fails_' + tier);
 }
 
 /** 文字欄位防公式注入：= + - @ 開頭加前置單引號，Sheets 視為純文字 */
