@@ -1034,8 +1034,10 @@ const isForeignToForeignTransfer = (
         ? familyRequests
             .filter(
               (req) =>
-                req.recipientId === config.familyMemberId &&
-                (req.status === 'pending' || req.status === 'processing'),
+                (req.recipientId === config.familyMemberId &&
+                  (req.status === 'pending' || req.status === 'processing')) ||
+                // 發出方要看到被拒絕的通知，確認後可刪除
+                (req.senderId === config.familyMemberId && req.status === 'rejected'),
             )
             .map((req) => ({
               id: `FAMILYREQ::${req.requestId}`,
@@ -2412,6 +2414,37 @@ const isForeignToForeignTransfer = (
     }
   }
 
+  /** 刪除我發出且已被拒絕的通知（從共享表移除該列） */
+  const handleDeleteRejectedFamilyRequest = async (req: FamilyRequest) => {
+    const activeSession = await ensureGoogleAuthSession()
+    if (!activeSession) {
+      showNotice({ kind: 'error', text: 'Google 授權已過期，請先重新授權' })
+      return
+    }
+    setBusy(true)
+    try {
+      await enqueueSync(async () => {
+        const sheetId = configRef.current.familySpreadsheetId.trim()
+        const latest = await fetchFamilyRequest(activeSession.accessToken, sheetId, req.requestId)
+        if (!latest) return
+        if (latest.status !== 'rejected' || latest.senderId !== configRef.current.familyMemberId) {
+          throw new Error('這筆通知狀態已變更，無法刪除，請重新同步')
+        }
+        await deleteFamilyRequests(activeSession.accessToken, sheetId, [req.requestId])
+      })
+      updateFamilyCache(
+        familyRef.current.members,
+        familyRef.current.requests.filter((r) => r.requestId !== req.requestId),
+      )
+      setEditingTx(null)
+      showNotice({ kind: 'success', text: '已刪除被拒絕的通知' })
+    } catch (err) {
+      showNotice({ kind: 'error', text: err instanceof Error ? err.message : '刪除失敗' })
+    } finally {
+      setBusy(false)
+    }
+  }
+
   /** 拒絕給我的通知：即時重讀，只有 pending/processing 可拒絕 */
   const handleRejectFamilyRequest = async (req: FamilyRequest) => {
     const activeSession = await ensureGoogleAuthSession()
@@ -3509,7 +3542,7 @@ const isForeignToForeignTransfer = (
           const latest = await fetchFamilyRequest(activeSession.accessToken, familySheetId, requestId)
           if (!latest) throw new Error('找不到這筆通知，可能已被清理')
           if (latest.status === 'cancelled') throw new Error('發出人已取消這筆通知，無法入帳')
-          if (latest.status === 'rejected') throw new Error('這筆通知已拒絕')
+          if (latest.status === 'rejected') throw new Error('這筆通知已拒絕，發出方確認後可刪除')
           if (latest.status === 'accepted') throw new Error('這筆通知已入帳')
           const baseReq: FamilyRequest = {
             ...latest,
@@ -4525,7 +4558,12 @@ const isForeignToForeignTransfer = (
                               {tx.id.startsWith('CLOUDINV::') ? (
                                 <span className="badge pending">雲端發票未入帳</span>
                               ) : tx.id.startsWith('FAMILYREQ::') ? (
-                                <span className="badge pending">家人通知未入帳</span>
+                                <span className="badge pending">
+                                  {familyRequests.find((r) => r.requestId === tx.relatedId)?.status ===
+                                  'rejected'
+                                    ? '家人通知已拒絕'
+                                    : '家人通知未入帳'}
+                                </span>
                               ) : (
                                 !tx.synced && <span className="badge pending">待同步</span>
                               )}
@@ -4557,8 +4595,13 @@ const isForeignToForeignTransfer = (
                           )}
                           {tx.id.startsWith('FAMILYREQ::') && (
                             <div className="tx-meta">
-                              {familyRequests.find((r) => r.requestId === tx.relatedId)?.senderName || ''}
-                              {' 通知'}
+                              {(() => {
+                                const r = familyRequests.find((x) => x.requestId === tx.relatedId)
+                                if (!r) return ''
+                                return r.status === 'rejected'
+                                  ? `${r.recipientName} 已拒絕`
+                                  : `${r.senderName} 通知`
+                              })()}
                             </div>
                           )}
                           {tx.note && <div className="tx-meta tx-note-full">{tx.note}</div>}
@@ -5780,7 +5823,7 @@ const isForeignToForeignTransfer = (
             <div className="sheet-header">
               <h2 className="card-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 編輯{TX_TYPE_LABELS[editingTx.type]}紀錄
-                {config.familyEnabled && config.familyMemberId && editingTx.type !== 'transfer' && (
+                {config.familyEnabled && config.familyMemberId && editingTx.type !== 'transfer' && !editingTx.id.startsWith('FAMILYREQ::') && (
                   <button
                     type="button"
                     className="icon-btn"
@@ -5990,7 +6033,31 @@ const isForeignToForeignTransfer = (
                 onChange={(e) => setEditTxNote(e.target.value)}
               ></textarea>
             </div>
-            {editingTx.id.startsWith('FAMILYREQ::') && (
+            {editingTx.id.startsWith('FAMILYREQ::') &&
+              familyRequests.find((r) => r.requestId === editingTx.relatedId)?.status ===
+                'rejected' && (
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  disabled={busy}
+                  onClick={() => {
+                    const req = familyRequests.find((r) => r.requestId === editingTx.relatedId)
+                    if (req) {
+                      askConfirm(
+                        '刪除通知？',
+                        '確定要刪除這筆已被拒絕的通知嗎？刪除後不再顯示。',
+                        '確定刪除',
+                        () => void handleDeleteRejectedFamilyRequest(req),
+                      )
+                    }
+                  }}
+                >
+                  刪除這筆通知
+                </button>
+              )}
+            {editingTx.id.startsWith('FAMILYREQ::') &&
+              familyRequests.find((r) => r.requestId === editingTx.relatedId)?.status !==
+                'rejected' && (
               <button
                 type="button"
                 className="btn btn-danger"
