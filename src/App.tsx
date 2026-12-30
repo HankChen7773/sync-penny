@@ -2419,8 +2419,8 @@ const isForeignToForeignTransfer = (
     }
   }
 
-  const postToScript = async (payload: Record<string, unknown>) => {
-    const url = invoiceScriptUrlInput.trim() || configRef.current.invoiceScriptUrl?.trim()
+  const postToScript = async (payload: Record<string, unknown>, urlOverride?: string) => {
+    const url = urlOverride?.trim() || invoiceScriptUrlInput.trim() || configRef.current.invoiceScriptUrl?.trim()
     if (!url || !isValidScriptUrl(url)) throw new Error('Web App URL 未設定或格式不正確')
     const res = await fetch(url, {
       method: 'POST',
@@ -2470,8 +2470,21 @@ const isForeignToForeignTransfer = (
     const syncInput = invoiceTokenInput.trim()
     const adminInput = adminTokenInput.trim()
     const keyInput = invoiceKeyInput.trim()
-    const firstActivation =
+    let firstActivation =
       scriptAdminSet === false || invoiceSaveProgressRef.current.firstActivationPending
+    // 換新 Web App URL（例如替家人測試新腳本）時，本機舊設定會誤判已啟用；
+    // 以新 URL＋輸入的初始密鑰即時查 status，adminSet=false 即首次啟用。
+    if (!firstActivation && nextUrl && syncInput && adminTokenGenerated) {
+      try {
+        const status = (await postToScript(
+          { token: syncInput, action: 'status' },
+          nextUrl,
+        )) as { adminSet?: boolean }
+        if (status.adminSet === false) firstActivation = true
+      } catch {
+        // 查不到就維持原判斷，後續儲存會給出 unauthorized 等具體錯誤
+      }
+    }
     if (firstActivation && adminTokenGenerated) {
       invoiceSaveProgressRef.current.firstActivationPending = true
     }
