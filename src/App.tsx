@@ -4579,7 +4579,7 @@ const isForeignToForeignTransfer = (
                               {tx.id.startsWith('CLOUDINV::') ? (
                                 <span className="badge pending">雲端發票未入帳</span>
                               ) : tx.id.startsWith('FAMILYREQ::') ? (
-                                <span className="badge pending">
+                                <span className="badge family">
                                   {(() => {
                                     const r = familyRequests.find((x) => x.requestId === tx.relatedId)
                                     if (!r) return '家人通知未入帳'
