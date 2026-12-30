@@ -213,13 +213,6 @@ const RefreshIcon = () => (
   </svg>
 )
 
-const InfoIcon = () => (
-  <svg {...iconProps}>
-    <circle cx="12" cy="12" r="10" />
-    <path d="M12 16v-4M12 8h.01" />
-  </svg>
-)
-
 const WarningIcon = () => (
   <svg {...iconProps}>
     <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
@@ -5935,17 +5928,14 @@ const isForeignToForeignTransfer = (
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    style={{ width: '26px', height: '26px', minWidth: '26px', border: 'none', background: 'transparent' }}
+                  <h2
+                    className="card-title"
+                    style={{ marginBottom: 0, cursor: 'pointer' }}
                     title="雲端發票設定步驟"
-                    aria-label="雲端發票設定步驟"
                     onClick={() => setShowInvoiceGuide(true)}
                   >
-                    <InfoIcon />
-                  </button>
-                  <h2 className="card-title" style={{ marginBottom: 0 }}>雲端發票同步</h2>
+                    ⓘ 雲端發票同步
+                  </h2>
                   {config.invoiceLastSyncAt && (
                     <span className="badge last-sync-badge">
                       上次同步 {formatTaipeiDateTime(new Date(config.invoiceLastSyncAt)).slice(5, 16)}
