@@ -5810,7 +5810,7 @@ const isForeignToForeignTransfer = (
             </div>
           </div>
           <div className="field">
-            <label htmlFor="invoice-trigger-token">同步密鑰（只能觸發同步）</label>
+            <label htmlFor="invoice-trigger-token">同步密鑰</label>
             <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
               <input
                 id="invoice-trigger-token"
@@ -5834,7 +5834,7 @@ const isForeignToForeignTransfer = (
             </div>
           </div>
           <div className="field" style={{ marginTop: '12px' }}>
-            <label htmlFor="admin-token">管理密鑰（換金鑰/換同步密鑰用，不存裝置）</label>
+            <label htmlFor="admin-token">管理密鑰</label>
             <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
               <input
                 id="admin-token"
@@ -5875,7 +5875,7 @@ const isForeignToForeignTransfer = (
               disabled={busy}
               onClick={() => void handleRotateSyncToken()}
             >
-              產生新同步密鑰（舊密鑰失效）
+              產生新同步密鑰
             </button>
           </div>
           <div className="field" style={{ marginTop: '12px' }}>
