@@ -3567,7 +3567,8 @@ const isForeignToForeignTransfer = (
           if (latest.status === 'accepted') throw new Error('這筆通知已入帳')
           const baseReq: FamilyRequest = {
             ...latest,
-            date: updatedTx.date,
+            // 接收方改日期入帳只影響自己帳本，共享表保留發出方原始日期
+            date: latest.date,
             type: updatedTx.type === 'income' ? 'income' : 'expense',
             amount: updatedTx.amount,
             note: updatedTx.note,
@@ -5986,7 +5987,7 @@ const isForeignToForeignTransfer = (
                   {!selectableCategories(categoriesList, editingTx.type).some(
                     (c) => c.name === editTxCategory,
                   ) && (
-                    <option value={editTxCategory}>{editTxCategory}（舊紀錄分類）</option>
+                    <option value={editTxCategory}>{editTxCategory}</option>
                   )}
                 </select>
               </div>
