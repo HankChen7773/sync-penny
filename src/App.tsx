@@ -918,11 +918,17 @@ const isForeignToForeignTransfer = (
     return set
   }, [transactions])
 
+  // 載具未入帳：日期外框黃色；家人通知未入帳：星期幾文字黃色，兩者分開標示
   const unpostedInvoiceDateSet = useMemo(() => {
     const set = new Set<string>()
     for (const inv of cloudInvoices) {
       if (!inv.posted && inv.date) set.add(inv.date)
     }
+    return set
+  }, [cloudInvoices])
+
+  const familyNoticeDateSet = useMemo(() => {
+    const set = new Set<string>()
     if (config.familyEnabled && config.familyMemberId) {
       for (const req of familyRequests) {
         if (
@@ -935,7 +941,7 @@ const isForeignToForeignTransfer = (
       }
     }
     return set
-  }, [cloudInvoices, familyRequests, config.familyEnabled, config.familyMemberId])
+  }, [familyRequests, config.familyEnabled, config.familyMemberId])
 
   const monthDays = useMemo(() => {
     const [yStr, mStr] = listMonth.split('-')
@@ -949,6 +955,7 @@ const isForeignToForeignTransfer = (
       weekday: string
       hasTx: boolean
       hasUnpostedInvoice: boolean
+      hasFamilyNotice: boolean
     }> = []
     for (let d = 1; d <= daysCount; d += 1) {
       const dd = String(d).padStart(2, '0')
@@ -960,10 +967,11 @@ const isForeignToForeignTransfer = (
         weekday: wd,
         hasTx: txDateSet.has(dateStr),
         hasUnpostedInvoice: unpostedInvoiceDateSet.has(dateStr),
+        hasFamilyNotice: familyNoticeDateSet.has(dateStr),
       })
     }
     return days
-  }, [listMonth, txDateSet, unpostedInvoiceDateSet])
+  }, [listMonth, txDateSet, unpostedInvoiceDateSet, familyNoticeDateSet])
 
   const shiftListMonth = (delta: number) => {
     const [yStr, mStr] = listMonth.split('-')
@@ -4378,7 +4386,7 @@ const isForeignToForeignTransfer = (
                     key={d.dateStr}
                     ref={isTodayCell ? todayDayBtnRef : undefined}
                     type="button"
-                    className={`cw-day-cell ${isActive ? 'active' : ''} ${d.hasTx ? 'has-tx' : 'no-tx'} ${d.hasUnpostedInvoice ? 'has-unposted-invoice' : ''}`}
+                    className={`cw-day-cell ${isActive ? 'active' : ''} ${d.hasTx ? 'has-tx' : 'no-tx'} ${d.hasUnpostedInvoice ? 'has-unposted-invoice' : ''} ${d.hasFamilyNotice ? 'has-family-notice' : ''}`}
                     onClick={() => setListFilterDate(isActive ? '' : d.dateStr)}
                   >
                     <span className="cw-day-week">{d.weekday}</span>
@@ -6823,7 +6831,7 @@ const isForeignToForeignTransfer = (
             </p>
             <div className="field">
               <label>啟用家庭通知</label>
-              <div className="segmented">
+              <div className="segmented segmented-2">
                 <button
                   type="button"
                   className={config.familyEnabled ? 'active income' : ''}
@@ -6967,7 +6975,7 @@ const isForeignToForeignTransfer = (
                 ✕
               </button>
             </div>
-            <div className="segmented">
+            <div className="segmented segmented-2">
               <button
                 type="button"
                 className={familySendType === 'expense' ? 'active expense' : ''}

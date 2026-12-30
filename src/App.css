@@ -156,6 +156,10 @@
   gap: 4px;
 }
 
+.segmented-2 {
+  grid-template-columns: repeat(2, 1fr);
+}
+
 .segmented button {
   border: none;
   background: transparent;
@@ -1947,6 +1951,15 @@ button.status-pill {
 .cw-day-cell.has-unposted-invoice {
   border: 1px solid rgba(250, 204, 21, 0.35);
 }
+.cw-day-cell.has-family-notice .cw-day-week {
+  color: #facc15;
+  font-weight: 700;
+}
+
+.cw-day-cell.active.has-family-notice .cw-day-week {
+  color: #fde047;
+}
+
 .cw-day-cell.active.has-unposted-invoice {
   border-color: rgba(250, 204, 21, 0.55);
 }
