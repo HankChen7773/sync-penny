@@ -19,7 +19,7 @@ body {
   margin: 0;
   min-width: 320px;
   min-height: 100dvh;
-  background: radial-gradient(circle at top center, #111c33 0%, #070b14 55%);
+  background: #070b14;
   color: #f8fafc;
 }
 
