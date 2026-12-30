@@ -2556,7 +2556,7 @@ const isForeignToForeignTransfer = (
       // 每次重新進入明細頁面，自動跳到今天（項目 10）
       jumpListToToday()
     }
-    if (isSheetConfigured) {
+    if (isSheetConfigured && !authGateDismissed) {
       if (nextTab === 'list') {
         void pullFromSheet(true)
       } else if (!isAuthValid) {
