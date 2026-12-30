@@ -260,6 +260,13 @@ const RefreshIcon = () => (
   </svg>
 )
 
+const InfoIcon = () => (
+  <svg {...iconProps}>
+    <circle cx="12" cy="12" r="10" />
+    <path d="M12 16v-4M12 8h.01" />
+  </svg>
+)
+
 const WarningIcon = () => (
   <svg {...iconProps}>
     <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
@@ -678,6 +685,7 @@ const isForeignToForeignTransfer = (
   const [showAddTxModal, setShowAddTxModal] = useState(false)
   const [showRecurringModal, setShowRecurringModal] = useState(false)
   const [showInvoiceModal, setShowInvoiceModal] = useState(false)
+  const [showInvoiceGuide, setShowInvoiceGuide] = useState(false)
   const [showArchivedModal, setShowArchivedModal] = useState(false)
   const [showAddRecurringForm, setShowAddRecurringForm] = useState(false)
   const [editingRecurringId, setEditingRecurringId] = useState<string | null>(null)
@@ -5576,6 +5584,16 @@ const isForeignToForeignTransfer = (
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                   <h2 className="card-title" style={{ marginBottom: 0 }}>雲端發票同步</h2>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    style={{ width: '26px', height: '26px', minWidth: '26px' }}
+                    title="雲端發票設定步驟"
+                    aria-label="雲端發票設定步驟"
+                    onClick={() => setShowInvoiceGuide(true)}
+                  >
+                    <InfoIcon />
+                  </button>
                   {config.invoiceLastSyncAt && (
                     <span className="badge last-sync-badge">
                       上次同步 {formatTaipeiDateTime(new Date(config.invoiceLastSyncAt)).slice(5, 16)}
@@ -5764,6 +5782,34 @@ const isForeignToForeignTransfer = (
                   ))}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {showInvoiceGuide && (
+        <div className="modal-backdrop" onClick={() => setShowInvoiceGuide(false)}>
+          <div className="sheet-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-header">
+              <h2 className="card-title">雲端發票設定步驟</h2>
+              <button type="button" className="icon-btn sheet-close-btn" aria-label="關閉" onClick={() => setShowInvoiceGuide(false)}>
+                ✕
+              </button>
+            </div>
+            <div>
+              <ol style={{ margin: 0, paddingLeft: '20px', display: 'grid', gap: '10px', fontSize: '14px', lineHeight: 1.6 }}>
+                <li>到 script.google.com 建立新的 Apps Script 專案，把專案內的 <code>apps-script/Code.gs</code> 全文貼上取代預設內容。</li>
+                <li>專案設定 → 指令碼屬性，新增兩項：<code>SPREADSHEET_ID</code>（你的 SyncPenny 帳本試算表 ID）、<code>TRIGGER_TOKEN</code>（自己想一串長隨機字元當初始同步密鑰，先記下來）。</li>
+                <li>部署 → 新增部署作業 → 類型選「網頁應用程式」，執行身分選「我」，存取權選「任何人」，部署後複製 Web App URL（結尾是 /exec）。</li>
+                <li>回到本頁點管理，把 Web App URL 貼上並存檔；同步密鑰欄位輸入步驟 2 的 TRIGGER_TOKEN 並存檔。</li>
+                <li>管理密鑰按「產生」，把顯示的密鑰存到密碼管理器保管（不存裝置，遺失只能進 Apps Script 後台手動重置）。</li>
+                <li>按「產生新同步密鑰」完成首次啟用：程式會寫入管理密鑰並換上新同步密鑰，步驟 2 的初始密鑰同時失效。</li>
+                <li>發票金鑰欄位貼上發票存摺 MCP 金鑰，輸入管理密鑰後存檔。</li>
+                <li>按同步 icon 測試，成功後設定完成。之後換發票金鑰或換同步密鑰，都要輸入管理密鑰。</li>
+              </ol>
+              <p className="helper" style={{ marginTop: '12px' }}>
+                已有舊設定者不用重做步驟 1–4：貼上新版 Code.gs 重新部署後，從步驟 5 完成首次啟用即可。
+              </p>
+            </div>
           </div>
         </div>
       )}
