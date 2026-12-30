@@ -25,6 +25,7 @@ interface PickerWindow {
       DocsView: new (viewId: string) => {
         setMimeTypes: (mimeTypes: string) => unknown
         setIncludeFolders: (include: boolean) => unknown
+        setOwnedByMe: (ownedByMe: boolean) => unknown
       }
       PickerBuilder: new () => PickerBuilderLike
     }
@@ -81,6 +82,8 @@ export async function pickFamilySpreadsheet(options: {
   return new Promise((resolve) => {
     const view = new picker.DocsView(picker.ViewId.SPREADSHEETS)
     view.setMimeTypes('application/vnd.google-apps.spreadsheet')
+    // 家庭共享表是別人建立、分享給我的，必須包含「與我共用」，否則 Picker 只列自己擁有的檔案
+    view.setOwnedByMe(false)
     const instance = new picker.PickerBuilder()
       .addView(view)
       .setOAuthToken(options.accessToken)
