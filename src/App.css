@@ -1897,7 +1897,7 @@ button, .badge, .virtual-capsule, .subtitle-badge, .icon-btn, .segmented button 
   gap: 12px;
   text-align: center;
   background: rgba(17, 24, 39, 0.95);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  border: 1.5px solid rgba(148, 197, 255, 0.75);
   border-radius: 20px;
   padding: 28px 22px;
   box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5);
