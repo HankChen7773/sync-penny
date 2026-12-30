@@ -371,6 +371,10 @@ function App() {
   const invoiceSyncInFlightRef = useRef(false)
   const [invoiceSyncing, setInvoiceSyncing] = useState(false)
   const [authSession, setAuthSession] = useState<AuthSession | null>(() => loadAuthSession())
+  const [authGateDismissed, setAuthGateDismissed] = useState(false)
+  const [authGateBusy, setAuthGateBusy] = useState(false)
+  const [authGateError, setAuthGateError] = useState('')
+  const [authGateReady, setAuthGateReady] = useState(false)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<{ id: number; kind: NoticeKind; text: string } | null>(
     null,
@@ -649,19 +653,43 @@ const isForeignToForeignTransfer = (
     }
 
     const startTimer = window.setTimeout(trySilentRestore, 200)
-    // iOS 會擋無使用者手勢的授權彈窗，pointerdown 不算彈窗手勢、click 才算：
-    // 開 App 時的靜默恢復若被擋，之後每次點擊都同步重試（成功後 effect 清除監聽），
-    // 不必等切換頁面。GIS 未載入時不消耗機會，下次點擊再試。
-    const onGesture = () => {
-      if (isGisLoaded()) trySilentRestore()
-    }
-    window.addEventListener('click', onGesture)
     return () => {
       cancelled = true
       window.clearTimeout(startTimer)
-      window.removeEventListener('click', onGesture)
     }
   }, [authSession, isSheetConfigured, config.clientId])
+
+  // 授權遮罩：需要授權時先遮住服務，由使用者點擊按鈕觸發彈窗，
+  // 避免進畫面操作到一半被彈窗打斷。先等 800ms 讓靜默恢復有機會成功，避免閃爍。
+  useEffect(() => {
+    if (authSession) {
+      setAuthGateReady(false)
+      return
+    }
+    const timer = window.setTimeout(() => setAuthGateReady(true), 800)
+    return () => window.clearTimeout(timer)
+  }, [authSession])
+
+  const showAuthGate =
+    authGateReady &&
+    !authGateDismissed &&
+    !isAuthValid &&
+    isSheetConfigured &&
+    Boolean(config.clientId.trim()) &&
+    hasGoogleAuthHistory()
+
+  const handleAuthGateClick = async () => {
+    setAuthGateBusy(true)
+    setAuthGateError('')
+    try {
+      const session = await ensureGoogleAuthSession()
+      if (!session) {
+        setAuthGateError('授權未完成，請確認彈窗未被封鎖後再試一次')
+      }
+    } finally {
+      setAuthGateBusy(false)
+    }
+  }
 
   const pendingTransactions = useMemo(
     () => transactions.filter((t) => (t.syncState ?? (t.synced ? 'synced' : 'pendingCreate')) !== 'synced'),
@@ -3509,6 +3537,33 @@ const isForeignToForeignTransfer = (
 
   return (
     <div className="app-shell">
+      {showAuthGate && (
+        <div className="auth-gate" role="dialog" aria-modal="true" aria-label="取得 Google 授權">
+          <div className="auth-gate-card">
+            <span className="brand-dot auth-gate-dot" aria-hidden="true" />
+            <h2 className="auth-gate-title">連線 Google</h2>
+            <p className="auth-gate-text">
+              授權已過期，點擊下方按鈕重新取得 Google 授權後即可同步帳本。
+            </p>
+            {authGateError && <p className="auth-gate-error">{authGateError}</p>}
+            <button
+              type="button"
+              className="btn btn-primary auth-gate-btn"
+              disabled={authGateBusy}
+              onClick={() => void handleAuthGateClick()}
+            >
+              {authGateBusy ? '連線中…' : '取得 Google 授權'}
+            </button>
+            <button
+              type="button"
+              className="link-btn auth-gate-offline"
+              onClick={() => setAuthGateDismissed(true)}
+            >
+              先離線使用
+            </button>
+          </div>
+        </div>
+      )}
       <header className="topbar">
         <div className="brand">
           <h1 className="brand-title">
