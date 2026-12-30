@@ -24,7 +24,7 @@ function doPost(e) {
   var props = PropertiesService.getScriptProperties();
   var action = String(body.action || '');
   // action 白名單：未知動作直接拒絕，不預設執行同步
-  if (['sync', 'setKey', 'setSyncToken', 'setAdminToken'].indexOf(action) === -1) {
+  if (['sync', 'status', 'setKey', 'setSyncToken', 'setAdminToken'].indexOf(action) === -1) {
     return jsonOut({ ok: false, error: 'unknown action' });
   }
   var lock = LockService.getScriptLock();
@@ -32,6 +32,20 @@ function doPost(e) {
     return jsonOut({ ok: false, error: '同步進行中，請稍後再試' });
   }
   try {
+    if (action === 'status') {
+      // 同步密鑰或管理密鑰授權，只回傳設定狀態布林值，不回傳任何密鑰內容
+      var statusAuthorized =
+        checkToken(body.token, props.getProperty('TRIGGER_TOKEN')) ||
+        checkToken(body.adminToken, props.getProperty('ADMIN_TOKEN'));
+      if (!statusAuthorized) {
+        return jsonOut({ ok: false, error: 'unauthorized' });
+      }
+      return jsonOut({
+        ok: true,
+        adminSet: Boolean(props.getProperty('ADMIN_TOKEN')),
+        keySet: Boolean(props.getProperty('INVOICE_MCP_KEY')),
+      });
+    }
     if (action === 'sync') {
       if (!checkToken(body.token, props.getProperty('TRIGGER_TOKEN'))) {
         return jsonOut({ ok: false, error: 'unauthorized' });
