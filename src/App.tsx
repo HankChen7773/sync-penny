@@ -4401,25 +4401,28 @@ const isForeignToForeignTransfer = (
                   <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />
                 </svg>
               </button>
-              {pendingTransactions.length > 0 && (
+              {(pendingTransactions.length > 0 || (isAuthValid && isSheetConfigured)) && (
                 <button
                   type="button"
-                  className="btn btn-primary btn-sm"
+                  className={`icon-btn sync-pending-btn ${pendingTransactions.length > 0 ? 'has-pending' : ''}`}
+                  title={
+                    pendingTransactions.length > 0
+                      ? `同步待同步紀錄（${pendingTransactions.length} 筆）`
+                      : '重新同步'
+                  }
+                  aria-label={
+                    pendingTransactions.length > 0
+                      ? `同步待同步紀錄（${pendingTransactions.length} 筆）`
+                      : '重新同步'
+                  }
                   disabled={busy}
-                  onClick={() => syncPendingToGoogle()}
+                  onClick={() =>
+                    pendingTransactions.length > 0 ? syncPendingToGoogle() : pullFromSheet(false)
+                  }
                 >
-                  同步 ({pendingTransactions.length})
-                </button>
-              )}
-              {isAuthValid && isSheetConfigured && (
-                <button
-                  type="button"
-                  className="icon-btn"
-                  title="重新同步"
-                  aria-label="重新同步"
-                  disabled={busy}
-                  onClick={() => pullFromSheet(false)}
-                >
+                  {pendingTransactions.length > 0 && (
+                    <span className="sync-pending-count">{pendingTransactions.length}</span>
+                  )}
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
                     <path d="M3 3v5h5" />

@@ -1969,3 +1969,30 @@ button.status-pill {
 .cw-day-cell.active.has-unposted-invoice {
   border-color: rgba(250, 204, 21, 0.55);
 }
+
+
+.sync-pending-btn {
+  position: relative;
+}
+
+.sync-pending-btn.has-pending {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.55);
+  background: rgba(251, 191, 36, 0.12);
+}
+
+.sync-pending-count {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: #f59e0b;
+  color: #111827;
+  font-size: 0.62rem;
+  font-weight: 800;
+  line-height: 16px;
+  text-align: center;
+}
