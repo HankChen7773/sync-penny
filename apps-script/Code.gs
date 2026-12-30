@@ -21,6 +21,14 @@ var CATEGORY_ID = 'CAT-EXP-8DXL-64';
 var CATEGORY_NAME = '載具匯入';
 var HEADERS = ['發票號碼','日期','時間','期別','分類ID','分類','金額','幣別','賣方統編','店家','賣方分類','品項','中獎狀態','中獎金額','入帳狀態','入帳交易ID','實體帳戶','虛擬帳戶','備註','抓取時間'];
 
+function doGet() {
+  // 瀏覽器直接開 Web App URL 會走 GET；本腳本只接受 SyncPenny 的 POST 觸發，
+  // 回一句說明避免「找不到 doGet」誤判為部署失敗。
+  return ContentService.createTextOutput(
+    'SyncPenny 雲端發票同步腳本運作中。請回到 SyncPenny 按同步，不要直接開啟此網址。'
+  );
+}
+
 function doPost(e) {
   var body = {};
   try { body = JSON.parse(e.postData.contents); } catch (err) {}
