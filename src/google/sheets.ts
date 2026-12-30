@@ -5,6 +5,9 @@ import {
   type AccountType,
   type CategoryItem,
   type CloudInvoice,
+  type FamilyMember,
+  type FamilyRequest,
+  type FamilyRequestStatus,
   type RecurringRule,
   type Transaction,
   type TransactionType,
@@ -1341,4 +1344,243 @@ export async function fetchAllSheetData(
     cloudInvoices: parseCloudInvoices(invoiceRows),
     appConfig: parseAppConfigRows(appConfigRows),
   }
+}
+
+
+// ── 家庭通知帳目（共享試算表） ──────────────────────────────
+export const FAMILY_MEMBERS_TAB = 'FamilyMembers'
+export const FAMILY_REQUESTS_TAB = 'FamilyRequests'
+export const FAMILY_MEMBER_HEADERS = ['成員ID', '暱稱', '加入時間', '啟用']
+export const FAMILY_REQUEST_HEADERS = [
+  '通知ID', '發出人ID', '發出人', '接收人ID', '接收人', '日期', '類型', '金額',
+  '幣別', '備註', '狀態', '發出時間', '處理時間', '入帳交易ID', '更新時間',
+]
+
+/** 確保家庭共享表的兩個分頁與表頭存在 */
+export async function ensureFamilyTabs(accessToken: string, spreadsheetId: string): Promise<void> {
+  const created = await ensureSheetTabsExist(accessToken, spreadsheetId, [
+    FAMILY_MEMBERS_TAB,
+    FAMILY_REQUESTS_TAB,
+  ])
+  if (created.has(FAMILY_MEMBERS_TAB)) {
+    await writeHeaderRow(accessToken, spreadsheetId, FAMILY_MEMBERS_TAB, FAMILY_MEMBER_HEADERS)
+  }
+  if (created.has(FAMILY_REQUESTS_TAB)) {
+    await writeHeaderRow(accessToken, spreadsheetId, FAMILY_REQUESTS_TAB, FAMILY_REQUEST_HEADERS)
+  }
+}
+
+/** 建立家庭共享試算表（由建立者 App 建立，之後分享編輯權限給家人） */
+export async function createFamilySpreadsheet(
+  accessToken: string,
+  title = 'SyncPenny 家庭通知',
+): Promise<{ spreadsheetId: string; spreadsheetTitle: string }> {
+  const res = await googleFetch(SHEETS_API_BASE, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      properties: { title },
+      sheets: [
+        { properties: { title: FAMILY_MEMBERS_TAB } },
+        { properties: { title: FAMILY_REQUESTS_TAB } },
+      ],
+    }),
+  })
+  const created = await parseGoogleResponse<{ spreadsheetId: string; properties?: { title?: string } }>(res)
+  await writeHeaderRow(accessToken, created.spreadsheetId, FAMILY_MEMBERS_TAB, FAMILY_MEMBER_HEADERS)
+  await writeHeaderRow(accessToken, created.spreadsheetId, FAMILY_REQUESTS_TAB, FAMILY_REQUEST_HEADERS)
+  return { spreadsheetId: created.spreadsheetId, spreadsheetTitle: created.properties?.title || title }
+}
+
+/**
+ * 檢查目前帳號對該檔案的權限：必須有編輯權限（canEdit）才可使用家庭通知。
+ * 透過 Drive API capabilities 判斷；查不到或無編輯權限回傳 canEdit=false。
+ */
+export async function checkSpreadsheetEditAccess(
+  accessToken: string,
+  spreadsheetId: string,
+): Promise<{ title: string; canEdit: boolean }> {
+  const res = await googleFetch(
+    `${DRIVE_FILES_API}/${encodeURIComponent(spreadsheetId)}?fields=name,capabilities(canEdit)`,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+  )
+  if (res.status === 404 || res.status === 403) return { title: '', canEdit: false }
+  const data = await parseGoogleResponse<{
+    name?: string
+    capabilities?: { canEdit?: boolean }
+  }>(res)
+  return { title: data.name || '', canEdit: data.capabilities?.canEdit === true }
+}
+
+function parseFamilyMembers(rows: string[][]): FamilyMember[] {
+  return rows
+    .filter((row) => row[0]?.trim())
+    .map((row): FamilyMember => ({
+      memberId: row[0].trim(),
+      displayName: row[1]?.trim() || '',
+      joinedAt: parseSheetDateTime(row[2]),
+      isActive: String(row[3] ?? 'TRUE').toUpperCase() !== 'FALSE',
+    }))
+}
+
+const FAMILY_STATUSES: FamilyRequestStatus[] = [
+  'pending', 'processing', 'accepted', 'rejected', 'cancelled',
+]
+
+function parseFamilyRequests(rows: string[][]): FamilyRequest[] {
+  return rows
+    .filter((row) => row[0]?.trim())
+    .map((row): FamilyRequest => ({
+      requestId: row[0].trim(),
+      senderId: row[1]?.trim() || '',
+      senderName: row[2] || '',
+      recipientId: row[3]?.trim() || '',
+      recipientName: row[4] || '',
+      date: parseSheetDate(row[5]),
+      type: row[6] === '收入' || row[6] === 'income' ? 'income' : 'expense',
+      amount: parseSheetNumber(row[7]) || 0,
+      currency: row[8]?.trim() || 'TWD',
+      note: row[9] || '',
+      status: FAMILY_STATUSES.includes(row[10]?.trim() as FamilyRequestStatus)
+        ? (row[10].trim() as FamilyRequestStatus)
+        : 'pending',
+      createdAt: parseSheetDateTime(row[11]),
+      handledAt: parseSheetDateTime(row[12]),
+      acceptedTxId: row[13]?.trim() || '',
+      updatedAt: parseSheetDateTime(row[14]),
+    }))
+}
+
+function familyRequestToRow(req: FamilyRequest): Array<string | number> {
+  return [
+    req.requestId, req.senderId, req.senderName, req.recipientId, req.recipientName,
+    req.date, req.type === 'income' ? '收入' : '支出', req.amount, req.currency,
+    req.note, req.status, req.createdAt, req.handledAt, req.acceptedTxId, req.updatedAt,
+  ]
+}
+
+export async function fetchFamilyData(
+  accessToken: string,
+  spreadsheetId: string,
+): Promise<{ members: FamilyMember[]; requests: FamilyRequest[] }> {
+  await ensureFamilyTabs(accessToken, spreadsheetId)
+  const [memberRows, requestRows] = await batchGetValues(accessToken, spreadsheetId, [
+    `${FAMILY_MEMBERS_TAB}!A2:D`,
+    `${FAMILY_REQUESTS_TAB}!A2:O`,
+  ])
+  return { members: parseFamilyMembers(memberRows), requests: parseFamilyRequests(requestRows) }
+}
+
+async function appendRows(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string,
+  lastCol: string,
+  values: Array<Array<string | number>>,
+): Promise<void> {
+  const range = `${tabName}!A:${lastCol}`
+  await parseGoogleResponse(
+    await googleFetch(
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ range, majorDimension: 'ROWS', values }),
+      },
+    ),
+  )
+}
+
+export async function appendFamilyMember(
+  accessToken: string,
+  spreadsheetId: string,
+  member: FamilyMember,
+): Promise<void> {
+  await appendRows(accessToken, spreadsheetId, FAMILY_MEMBERS_TAB, 'D', [[
+    member.memberId, member.displayName, member.joinedAt, member.isActive ? 'TRUE' : 'FALSE',
+  ]])
+}
+
+export async function appendFamilyRequest(
+  accessToken: string,
+  spreadsheetId: string,
+  req: FamilyRequest,
+): Promise<void> {
+  // 冪等：同 requestId 已存在不重複寫入
+  const ids = await getValues(accessToken, spreadsheetId, `${FAMILY_REQUESTS_TAB}!A2:A`)
+  if (ids.some((r) => r[0] === req.requestId)) return
+  await appendRows(accessToken, spreadsheetId, FAMILY_REQUESTS_TAB, 'O', [familyRequestToRow(req)])
+}
+
+/** 即時重讀單筆通知（競態檢查用），找不到回 null */
+export async function fetchFamilyRequest(
+  accessToken: string,
+  spreadsheetId: string,
+  requestId: string,
+): Promise<FamilyRequest | null> {
+  const rows = await getValues(accessToken, spreadsheetId, `${FAMILY_REQUESTS_TAB}!A2:O`)
+  return parseFamilyRequests(rows).find((r) => r.requestId === requestId) ?? null
+}
+
+/** 更新單筆通知整列；找不到回 false */
+export async function updateFamilyRequest(
+  accessToken: string,
+  spreadsheetId: string,
+  req: FamilyRequest,
+): Promise<boolean> {
+  const idRows = await getValues(accessToken, spreadsheetId, `${FAMILY_REQUESTS_TAB}!A2:A`)
+  const idx = idRows.findIndex((r) => r[0] === req.requestId)
+  if (idx === -1) return false
+  const rowNumber = idx + 2
+  const range = `${FAMILY_REQUESTS_TAB}!A${rowNumber}:O${rowNumber}`
+  await parseGoogleResponse(
+    await googleFetch(
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=RAW`,
+      {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ range, majorDimension: 'ROWS', values: [familyRequestToRow(req)] }),
+      },
+    ),
+  )
+  return true
+}
+
+/** 批次刪除通知列（500 天清理）：以 deleteDimension 一次刪除，列號由大到小避免位移 */
+export async function deleteFamilyRequests(
+  accessToken: string,
+  spreadsheetId: string,
+  requestIds: string[],
+): Promise<void> {
+  if (requestIds.length === 0) return
+  const metaRes = await googleFetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}?fields=sheets.properties(sheetId,title)`,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+  )
+  const meta = await parseGoogleResponse<{
+    sheets?: Array<{ properties?: { sheetId?: number; title?: string } }>
+  }>(metaRes)
+  const sheetId = meta.sheets?.find((sh) => sh.properties?.title === FAMILY_REQUESTS_TAB)
+    ?.properties?.sheetId
+  if (sheetId === undefined) return
+  const idRows = await getValues(accessToken, spreadsheetId, `${FAMILY_REQUESTS_TAB}!A2:A`)
+  const target = new Set(requestIds)
+  const rowIndexes = idRows
+    .map((r, i) => (target.has(r[0]) ? i + 1 : -1)) // 0-based，含表頭偏移
+    .filter((i) => i >= 0)
+    .sort((a, b) => b - a)
+  if (rowIndexes.length === 0) return
+  await parseGoogleResponse(
+    await googleFetch(`${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        requests: rowIndexes.map((startIndex) => ({
+          deleteDimension: {
+            range: { sheetId, dimension: 'ROWS', startIndex, endIndex: startIndex + 1 },
+          },
+        })),
+      }),
+    }),
+  )
 }

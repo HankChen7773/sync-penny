@@ -111,6 +111,33 @@ export interface CloudInvoice {
   fetchedAt: string
 }
 
+export type FamilyRequestStatus = 'pending' | 'processing' | 'accepted' | 'rejected' | 'cancelled'
+
+export interface FamilyMember {
+  memberId: string
+  displayName: string
+  joinedAt: string
+  isActive: boolean
+}
+
+export interface FamilyRequest {
+  requestId: string
+  senderId: string
+  senderName: string
+  recipientId: string
+  recipientName: string
+  date: string
+  type: 'expense' | 'income'
+  amount: number
+  currency: string
+  note: string
+  status: FamilyRequestStatus
+  createdAt: string
+  handledAt: string
+  acceptedTxId: string
+  updatedAt: string
+}
+
 export interface SyncConfig {
   clientId: string
   spreadsheetId: string
@@ -126,6 +153,12 @@ export interface SyncConfig {
   invoiceLastSyncAt: string
   invoiceKeySetAt: string
   invoiceAdminSetAt: string
+  familyEnabled: boolean
+  familySpreadsheetId: string
+  familySpreadsheetTitle: string
+  familyMemberId: string
+  familyLastSyncAt: string
+  familyPickerApiKey: string
 }
 
 export const ACCOUNT_TYPE_LABELS: Record<AccountType, string> = {

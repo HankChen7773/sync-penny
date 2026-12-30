@@ -13,6 +13,13 @@ import { formatMoney, round2 } from './lib/format'
 import { mergeRemoteTransactions } from './lib/merge'
 import { planRecurringPosting } from './lib/recurring'
 import {
+  FAMILY_CATEGORY,
+  FAMILY_STATUS_LABELS,
+  isNicknameTaken,
+  planFamilySync,
+} from './lib/family'
+import { appIdFromClientId, pickFamilySpreadsheet } from './google/picker'
+import {
   createDefaultAccounts,
   createDefaultCategories,
   generateAccountId,
@@ -47,6 +54,14 @@ import {
   syncRecurringToSheet,
   updateCloudInvoiceInSheet,
   updateTransactionInSheet,
+  appendFamilyMember,
+  appendFamilyRequest,
+  checkSpreadsheetEditAccess,
+  createFamilySpreadsheet,
+  deleteFamilyRequests,
+  fetchFamilyData,
+  fetchFamilyRequest,
+  updateFamilyRequest,
 } from './google/sheets'
 import {
   clearAllLocalData,
@@ -59,6 +74,7 @@ import {
   loadAuthSession,
   loadCategories,
   loadCloudInvoices,
+  loadFamilyCache,
   loadRecurringRules,
   loadSyncConfig,
   loadTransactions,
@@ -68,6 +84,7 @@ import {
   saveAuthSession,
   saveCategories,
   saveCloudInvoices,
+  saveFamilyCache,
   saveRecurringRules,
   saveSyncConfig,
   saveTransactions,
@@ -81,6 +98,8 @@ import {
   type AccountType,
   type CategoryItem,
   type CloudInvoice,
+  type FamilyMember,
+  type FamilyRequest,
   type RecurringRule,
   type SyncConfig,
   type Transaction,
@@ -363,6 +382,26 @@ function App() {
   const [invoiceStatusLoading, setInvoiceStatusLoading] = useState(false)
   const invoiceSyncInFlightRef = useRef(false)
   const [invoiceSyncing, setInvoiceSyncing] = useState(false)
+  const [familyMembers, setFamilyMembers] = useState<FamilyMember[]>(() => loadFamilyCache().members)
+  const [familyRequests, setFamilyRequests] = useState<FamilyRequest[]>(() => loadFamilyCache().requests)
+  const familyRef = useRef({ members: familyMembers, requests: familyRequests })
+  const updateFamilyCache = (members: FamilyMember[], requests: FamilyRequest[]) => {
+    familyRef.current = { members, requests }
+    setFamilyMembers(members)
+    setFamilyRequests(requests)
+    saveFamilyCache({ members, requests })
+  }
+  const familySyncInFlightRef = useRef(false)
+  const [familySyncing, setFamilySyncing] = useState(false)
+  const [showFamilyModal, setShowFamilyModal] = useState(false)
+  const [familyNicknameInput, setFamilyNicknameInput] = useState('')
+  const [familyApiKeyInput, setFamilyApiKeyInput] = useState('')
+  const [showFamilySendModal, setShowFamilySendModal] = useState(false)
+  const [familySendRecipientId, setFamilySendRecipientId] = useState('')
+  const [familySendType, setFamilySendType] = useState<'expense' | 'income'>('expense')
+  const [familySendAmount, setFamilySendAmount] = useState('')
+  const [familySendDate, setFamilySendDate] = useState(getTodayDateString())
+  const [familySendNote, setFamilySendNote] = useState('')
   const [authSession, setAuthSession] = useState<AuthSession | null>(() => loadAuthSession())
   const [authGateDismissed, setAuthGateDismissed] = useState(false)
   const [authGateBusy, setAuthGateBusy] = useState(false)
@@ -960,8 +999,37 @@ const isForeignToForeignTransfer = (
     [cloudInvoices, accounts],
   )
 
+  const familyPseudoTxs = useMemo<Transaction[]>(
+    () =>
+      config.familyEnabled && config.familyMemberId
+        ? familyRequests
+            .filter(
+              (req) =>
+                req.recipientId === config.familyMemberId &&
+                (req.status === 'pending' || req.status === 'processing'),
+            )
+            .map((req) => ({
+              id: `FAMILYREQ::${req.requestId}`,
+              date: req.date,
+              type: req.type,
+              category: FAMILY_CATEGORY,
+              amount: req.amount,
+              accountId: defaultPhysicalAccountId(accounts),
+              virtualAccountId: '',
+              toAccountId: '',
+              toVirtualAccountId: '',
+              note: req.note,
+              createdAt: req.createdAt,
+              relatedId: req.requestId,
+              synced: true,
+              currency: req.currency || 'TWD',
+            }))
+        : [],
+    [familyRequests, accounts, config.familyEnabled, config.familyMemberId],
+  )
+
   const groupedTransactions = useMemo(() => {
-    let source = [...visibleTransactions, ...cloudInvoicePseudoTxs]
+    let source = [...visibleTransactions, ...cloudInvoicePseudoTxs, ...familyPseudoTxs]
     if (listDateMode === 'range' && (listRangeStart || listRangeEnd)) {
       source = source.filter(
         (tx) =>
@@ -1010,6 +1078,8 @@ const isForeignToForeignTransfer = (
         const accountsMapForDaily = new Map(accounts.map((a) => [a.id, a]))
         for (const i of items) {
           if (i.type !== 'expense') continue
+          // 家人通知未入帳不計入當日支出小計
+          if (i.id.startsWith('FAMILYREQ::')) continue
           const cur = txCurrency(i, accountsMapForDaily)
           dailyExpenseByCurrency.set(cur, (dailyExpenseByCurrency.get(cur) ?? 0) + i.amount)
         }
@@ -1018,6 +1088,7 @@ const isForeignToForeignTransfer = (
   }, [
     visibleTransactions,
     cloudInvoicePseudoTxs,
+    familyPseudoTxs,
     accounts,
     listFilterDate,
     listFilterPhysicalAccountId,
@@ -1771,6 +1842,29 @@ const isForeignToForeignTransfer = (
       } else if (!remoteAdminSetAt && configRef.current.invoiceAdminSetAt) {
         appConfigPatch.invoiceAdminSetAt = configRef.current.invoiceAdminSetAt
       }
+      // 家庭通知設定以試算表 AppConfig 復原（清快取後免重設）；本機有而試算表沒有時補寫
+      const remoteFamilySheetId = remoteAppConfigValues.familySpreadsheetId?.trim() || ''
+      if (remoteFamilySheetId && remoteFamilySheetId !== configRef.current.familySpreadsheetId) {
+        if (!configRef.current.familySpreadsheetId) {
+          updateConfig({
+            familySpreadsheetId: remoteFamilySheetId,
+            familyEnabled: remoteAppConfigValues.familyEnabled === 'TRUE',
+            familyMemberId: remoteAppConfigValues.familyMemberId?.trim() || '',
+            familyPickerApiKey:
+              remoteAppConfigValues.familyPickerApiKey?.trim() ||
+              configRef.current.familyPickerApiKey,
+          })
+        }
+      } else if (!remoteFamilySheetId && configRef.current.familySpreadsheetId) {
+        appConfigPatch.familySpreadsheetId = configRef.current.familySpreadsheetId
+        appConfigPatch.familyEnabled = configRef.current.familyEnabled ? 'TRUE' : 'FALSE'
+        if (configRef.current.familyMemberId) {
+          appConfigPatch.familyMemberId = configRef.current.familyMemberId
+        }
+        if (configRef.current.familyPickerApiKey) {
+          appConfigPatch.familyPickerApiKey = configRef.current.familyPickerApiKey
+        }
+      }
       if (appConfigReadOk && Object.keys(appConfigPatch).length > 0 && !isStorageCorrupted()) {
         // 不標 nested：排在 pull 之後執行，不與 pull 後半段併發（void 不 await，無死結）
         void enqueueSync(() =>
@@ -1919,6 +2013,365 @@ const isForeignToForeignTransfer = (
     }
   }
 
+
+
+  // ── 家庭通知帳目 ──────────────────────────────────────────
+  const familyPickerApiKey = () =>
+    (import.meta.env.VITE_GOOGLE_API_KEY as string | undefined)?.trim() ||
+    config.familyPickerApiKey?.trim() ||
+    ''
+
+  /** 同步家庭通知：讀成員與通知、500 天清理、processing 卡死退回 pending。背景不跳 toast。 */
+  const triggerFamilySync = async (force = false) => {
+    const cfg = configRef.current
+    if (!cfg.familyEnabled || !cfg.familySpreadsheetId.trim()) return
+    if (familySyncInFlightRef.current) return
+    if (!force && cfg.familyLastSyncAt) {
+      const last = new Date(cfg.familyLastSyncAt).getTime()
+      if (Number.isFinite(last) && Date.now() - last < 60 * 60 * 1000) return
+    }
+    if (isStorageCorrupted()) return
+    const activeSession = await ensureGoogleAuthSession()
+    if (!activeSession) {
+      if (force) showNotice({ kind: 'error', text: 'Google 授權已過期，請先重新授權' })
+      return
+    }
+    familySyncInFlightRef.current = true
+    setFamilySyncing(true)
+    const notify = force ? showNotice : logNotice
+    if (force) showNotice({ kind: 'info', text: '家庭通知同步中…' })
+    try {
+      const result = await enqueueSync(async () => {
+        const sheetId = configRef.current.familySpreadsheetId.trim()
+        // 權限檢查：只有被共享編輯權限的家人才能使用；權限被收回即停用同步並提示
+        const access = await checkSpreadsheetEditAccess(activeSession.accessToken, sheetId)
+        if (!access.canEdit) {
+          throw new Error('你對家庭共享試算表沒有編輯權限，請請建立者分享編輯權限給你')
+        }
+        const { members, requests } = await fetchFamilyData(activeSession.accessToken, sheetId)
+        const plan = planFamilySync(requests, new Date())
+        if (plan.deleteIds.length > 0) {
+          await deleteFamilyRequests(activeSession.accessToken, sheetId, plan.deleteIds)
+        }
+        for (const resetId of plan.resetIds) {
+          const req = plan.kept.find((r) => r.requestId === resetId)
+          if (req) {
+            await updateFamilyRequest(activeSession.accessToken, sheetId, {
+              ...req,
+              updatedAt: formatTaipeiDateTime(new Date()),
+            })
+          }
+        }
+        return { members, requests: plan.kept }
+      })
+      const myId = configRef.current.familyMemberId
+      const prevPendingIds = new Set(
+        familyRef.current.requests
+          .filter((r) => r.recipientId === myId && r.status === 'pending')
+          .map((r) => r.requestId),
+      )
+      const newPending = result.requests.filter(
+        (r) => r.recipientId === myId && r.status === 'pending' && !prevPendingIds.has(r.requestId),
+      ).length
+      updateFamilyCache(result.members, result.requests)
+      updateConfig({ familyLastSyncAt: new Date().toISOString() })
+      if (newPending > 0) {
+        notify({ kind: 'success', text: `家庭通知同步完成，新增 ${newPending} 筆待處理通知` })
+      } else {
+        notify({ kind: 'info', text: '家庭通知同步完成，沒有新通知' })
+      }
+    } catch (err) {
+      notify({
+        kind: 'error',
+        text: err instanceof Error ? `家庭通知同步失敗：${err.message}` : '家庭通知同步失敗',
+      })
+    } finally {
+      familySyncInFlightRef.current = false
+      setFamilySyncing(false)
+    }
+  }
+
+  /** 建立家庭共享試算表（建立者），建立後需在 Google 試算表分享編輯權限給家人 */
+  const handleCreateFamilySheet = async () => {
+    const activeSession = await ensureGoogleAuthSession()
+    if (!activeSession) {
+      showNotice({ kind: 'error', text: 'Google 授權已過期，請先重新授權' })
+      return
+    }
+    setBusy(true)
+    try {
+      const created = await enqueueSync(() => createFamilySpreadsheet(activeSession.accessToken))
+      updateConfig({
+        familyEnabled: true,
+        familySpreadsheetId: created.spreadsheetId,
+        familySpreadsheetTitle: created.spreadsheetTitle,
+        familyMemberId: '',
+        familyLastSyncAt: '',
+      })
+      updateFamilyCache([], [])
+      showNotice({
+        kind: 'success',
+        text: '家庭共享試算表已建立。請開啟試算表分享「編輯者」權限給家人，再回來加入成員',
+      })
+      void writeAppConfigToSheet(
+        { familySpreadsheetId: created.spreadsheetId, familyEnabled: 'TRUE' },
+        true,
+      )
+    } catch (err) {
+      showNotice({ kind: 'error', text: err instanceof Error ? err.message : '建立失敗' })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** 透過 Google Picker 挑選已被分享編輯權限的家庭共享表；無編輯權限擋下 */
+  const handlePickFamilySheet = async () => {
+    const apiKey = familyApiKeyInput.trim() || familyPickerApiKey()
+    if (!apiKey) {
+      showNotice({
+        kind: 'error',
+        text: '尚未設定 Google Picker API key，請先輸入後儲存，或請建立者提供',
+      })
+      return
+    }
+    const activeSession = await ensureGoogleAuthSession()
+    if (!activeSession) {
+      showNotice({ kind: 'error', text: 'Google 授權已過期，請先重新授權' })
+      return
+    }
+    try {
+      const picked = await pickFamilySpreadsheet({
+        accessToken: activeSession.accessToken,
+        apiKey,
+        appId: appIdFromClientId(configRef.current.clientId),
+      })
+      if (!picked) return
+      setBusy(true)
+      const access = await enqueueSync(() =>
+        checkSpreadsheetEditAccess(activeSession.accessToken, picked.spreadsheetId),
+      )
+      if (!access.canEdit) {
+        showNotice({
+          kind: 'error',
+          text: '你對這份試算表只有檢視權限，家庭通知需要編輯權限，請請建立者改分享為編輯者',
+        })
+        return
+      }
+      updateConfig({
+        familyEnabled: true,
+        familySpreadsheetId: picked.spreadsheetId,
+        familySpreadsheetTitle: access.title || picked.spreadsheetTitle,
+        familyMemberId: '',
+        familyLastSyncAt: '',
+        familyPickerApiKey: apiKey,
+      })
+      updateFamilyCache([], [])
+      showNotice({ kind: 'success', text: '已連結家庭共享試算表，請選擇或加入你的成員身分' })
+      void writeAppConfigToSheet(
+        {
+          familySpreadsheetId: picked.spreadsheetId,
+          familyEnabled: 'TRUE',
+          familyPickerApiKey: apiKey,
+        },
+        true,
+      )
+      void triggerFamilySync(true)
+    } catch (err) {
+      showNotice({ kind: 'error', text: err instanceof Error ? err.message : '選擇試算表失敗' })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** 加入成員：暱稱不可重複（即時重讀成員表檢查） */
+  const handleJoinFamilyMember = async () => {
+    const nickname = familyNicknameInput.trim()
+    if (!nickname) {
+      showNotice({ kind: 'error', text: '請輸入暱稱' })
+      return
+    }
+    const activeSession = await ensureGoogleAuthSession()
+    if (!activeSession || !configRef.current.familySpreadsheetId.trim()) {
+      showNotice({ kind: 'error', text: 'Google 授權已過期或尚未連結家庭共享試算表' })
+      return
+    }
+    setBusy(true)
+    try {
+      const member = await enqueueSync(async () => {
+        const sheetId = configRef.current.familySpreadsheetId.trim()
+        const access = await checkSpreadsheetEditAccess(activeSession.accessToken, sheetId)
+        if (!access.canEdit) throw new Error('你對家庭共享試算表沒有編輯權限，無法加入')
+        const { members, requests } = await fetchFamilyData(activeSession.accessToken, sheetId)
+        if (isNicknameTaken(members, nickname)) {
+          throw new Error('此暱稱已被使用，請換一個')
+        }
+        const joined: FamilyMember = {
+          memberId: `MEM-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+          displayName: nickname,
+          joinedAt: formatTaipeiDateTime(new Date()),
+          isActive: true,
+        }
+        await appendFamilyMember(activeSession.accessToken, sheetId, joined)
+        updateFamilyCache([...members, joined], requests)
+        return joined
+      })
+      updateConfig({ familyMemberId: member.memberId })
+      setFamilyNicknameInput('')
+      showNotice({ kind: 'success', text: `已加入家庭成員：${member.displayName}` })
+      void writeAppConfigToSheet({ familyMemberId: member.memberId }, true)
+    } catch (err) {
+      showNotice({ kind: 'error', text: err instanceof Error ? err.message : '加入失敗' })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleSelectFamilyMember = (memberId: string) => {
+    updateConfig({ familyMemberId: memberId })
+    void writeAppConfigToSheet({ familyMemberId: memberId }, true)
+  }
+
+  /** 發出家庭通知 */
+  const handleSendFamilyRequest = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const cfg = configRef.current
+    const me = familyRef.current.members.find((m) => m.memberId === cfg.familyMemberId)
+    const recipient = familyRef.current.members.find((m) => m.memberId === familySendRecipientId)
+    const parsedAmount = round2(Number(familySendAmount))
+    if (!me) {
+      showNotice({ kind: 'error', text: '請先在家庭通知設定選擇或加入你的成員身分' })
+      return
+    }
+    if (!recipient || !recipient.isActive) {
+      showNotice({ kind: 'error', text: '請選擇接收人' })
+      return
+    }
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      showNotice({ kind: 'error', text: '請輸入大於 0 的金額' })
+      return
+    }
+    if (!familySendDate) {
+      showNotice({ kind: 'error', text: '請選擇日期' })
+      return
+    }
+    const activeSession = await ensureGoogleAuthSession()
+    if (!activeSession) {
+      showNotice({ kind: 'error', text: 'Google 授權已過期，請先重新授權' })
+      return
+    }
+    setBusy(true)
+    try {
+      const now = formatTaipeiDateTime(new Date())
+      const req: FamilyRequest = {
+        requestId: `REQ-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+        senderId: me.memberId,
+        senderName: me.displayName,
+        recipientId: recipient.memberId,
+        recipientName: recipient.displayName,
+        date: familySendDate,
+        type: familySendType,
+        amount: parsedAmount,
+        currency: 'TWD',
+        note: familySendNote.trim(),
+        status: 'pending',
+        createdAt: now,
+        handledAt: '',
+        acceptedTxId: '',
+        updatedAt: now,
+      }
+      await enqueueSync(async () => {
+        const sheetId = cfg.familySpreadsheetId.trim()
+        const access = await checkSpreadsheetEditAccess(activeSession.accessToken, sheetId)
+        if (!access.canEdit) throw new Error('你對家庭共享試算表沒有編輯權限，無法發出通知')
+        await appendFamilyRequest(activeSession.accessToken, sheetId, req)
+      })
+      updateFamilyCache(familyRef.current.members, [req, ...familyRef.current.requests])
+      setShowFamilySendModal(false)
+      setFamilySendAmount('')
+      setFamilySendNote('')
+      showNotice({ kind: 'success', text: `已通知 ${recipient.displayName} 記帳` })
+    } catch (err) {
+      showNotice({ kind: 'error', text: err instanceof Error ? err.message : '發出通知失敗' })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** 取消我發出的通知：即時重讀，只有 pending 可取消 */
+  const handleCancelFamilyRequest = async (req: FamilyRequest) => {
+    const activeSession = await ensureGoogleAuthSession()
+    if (!activeSession) {
+      showNotice({ kind: 'error', text: 'Google 授權已過期，請先重新授權' })
+      return
+    }
+    setBusy(true)
+    try {
+      const updated = await enqueueSync(async () => {
+        const sheetId = configRef.current.familySpreadsheetId.trim()
+        const latest = await fetchFamilyRequest(activeSession.accessToken, sheetId, req.requestId)
+        if (!latest) throw new Error('找不到這筆通知，可能已被清理')
+        if (latest.status === 'processing') throw new Error('對方正在入帳，無法取消')
+        if (latest.status === 'accepted') throw new Error('對方已入帳，無法取消')
+        if (latest.status !== 'pending') throw new Error(`此通知已${FAMILY_STATUS_LABELS[latest.status]}，無法取消`)
+        const next: FamilyRequest = {
+          ...latest,
+          status: 'cancelled',
+          handledAt: formatTaipeiDateTime(new Date()),
+          updatedAt: formatTaipeiDateTime(new Date()),
+        }
+        const ok = await updateFamilyRequest(activeSession.accessToken, sheetId, next)
+        if (!ok) throw new Error('取消失敗：共享表中找不到該列，請重新同步')
+        return next
+      })
+      updateFamilyCache(
+        familyRef.current.members,
+        familyRef.current.requests.map((r) => (r.requestId === updated.requestId ? updated : r)),
+      )
+      showNotice({ kind: 'success', text: '已取消通知' })
+    } catch (err) {
+      showNotice({ kind: 'error', text: err instanceof Error ? err.message : '取消失敗' })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** 拒絕給我的通知：即時重讀，只有 pending/processing 可拒絕 */
+  const handleRejectFamilyRequest = async (req: FamilyRequest) => {
+    const activeSession = await ensureGoogleAuthSession()
+    if (!activeSession) {
+      showNotice({ kind: 'error', text: 'Google 授權已過期，請先重新授權' })
+      return
+    }
+    setBusy(true)
+    try {
+      const updated = await enqueueSync(async () => {
+        const sheetId = configRef.current.familySpreadsheetId.trim()
+        const latest = await fetchFamilyRequest(activeSession.accessToken, sheetId, req.requestId)
+        if (!latest) throw new Error('找不到這筆通知，可能已被清理')
+        if (latest.status === 'cancelled') throw new Error('發出人已取消這筆通知')
+        if (latest.status === 'accepted') throw new Error('這筆通知已入帳')
+        const next: FamilyRequest = {
+          ...latest,
+          status: 'rejected',
+          handledAt: formatTaipeiDateTime(new Date()),
+          updatedAt: formatTaipeiDateTime(new Date()),
+        }
+        const ok = await updateFamilyRequest(activeSession.accessToken, sheetId, next)
+        if (!ok) throw new Error('拒絕失敗：共享表中找不到該列，請重新同步')
+        return next
+      })
+      updateFamilyCache(
+        familyRef.current.members,
+        familyRef.current.requests.map((r) => (r.requestId === updated.requestId ? updated : r)),
+      )
+      setEditingTx(null)
+      showNotice({ kind: 'success', text: '已拒絕這筆家庭通知' })
+    } catch (err) {
+      showNotice({ kind: 'error', text: err instanceof Error ? err.message : '拒絕失敗' })
+    } finally {
+      setBusy(false)
+    }
+  }
 
   /** 強制更新：解除 Service Worker、清快取後重新載入（本機資料不動）。
    *  只 update+清快取會與新版安裝競態，舊 SW 仍可能供應舊版；
@@ -2144,7 +2597,7 @@ const isForeignToForeignTransfer = (
       if (!authSession || authSession.expiresAt <= Date.now()) return
       startupRecurringDoneRef.current = true
       const timer = window.setTimeout(() => {
-        void pullFromSheet(true).then(() => triggerInvoiceSync(false))
+        void pullFromSheet(true).then(async () => { await triggerInvoiceSync(false); await triggerFamilySync(false) })
       }, 0)
       return () => window.clearTimeout(timer)
     }
@@ -2933,6 +3386,106 @@ const isForeignToForeignTransfer = (
         editingTx.type === 'transfer'
           ? Math.round(parsedAmount * parsedEditRate * 100) / 100
           : undefined,
+    }
+
+
+    if (editingTx.id.startsWith('FAMILYREQ::')) {
+      const requestId = editingTx.id.slice('FAMILYREQ::'.length)
+      const req = familyRef.current.requests.find((r) => r.requestId === requestId)
+      if (!req) {
+        showNotice({ kind: 'error', text: '找不到對應的家庭通知紀錄' })
+        return
+      }
+      const activeSession = await ensureGoogleAuthSession()
+      if (!activeSession || !config.spreadsheetId.trim() || !config.familySpreadsheetId.trim()) {
+        showNotice({ kind: 'error', text: 'Google 授權已過期或尚未連結試算表，家庭通知尚未入帳' })
+        return
+      }
+      if (isStorageCorrupted()) {
+        showNotice({ kind: 'error', text: '本機資料損壞，已凍結同步，請先從 Google Sheet 重新讀取' })
+        return
+      }
+      setBusy(true)
+      try {
+        await enqueueSync(async () => {
+          const familySheetId = configRef.current.familySpreadsheetId.trim()
+          // 入帳前即時重讀狀態，防發出人同時取消
+          const latest = await fetchFamilyRequest(activeSession.accessToken, familySheetId, requestId)
+          if (!latest) throw new Error('找不到這筆通知，可能已被清理')
+          if (latest.status === 'cancelled') throw new Error('發出人已取消這筆通知，無法入帳')
+          if (latest.status === 'rejected') throw new Error('這筆通知已拒絕')
+          if (latest.status === 'accepted') throw new Error('這筆通知已入帳')
+          const baseReq: FamilyRequest = {
+            ...latest,
+            date: updatedTx.date,
+            type: updatedTx.type === 'income' ? 'income' : 'expense',
+            amount: updatedTx.amount,
+            note: updatedTx.note,
+            updatedAt: formatTaipeiDateTime(new Date()),
+          }
+          if (updatedTx.category === FAMILY_CATEGORY) {
+            const nextReq: FamilyRequest = { ...baseReq, status: 'pending' }
+            const ok = await updateFamilyRequest(activeSession.accessToken, familySheetId, nextReq)
+            if (!ok) throw new Error('家庭通知更新失敗：共享表中找不到該列，請重新同步')
+            updateFamilyCache(
+              familyRef.current.members,
+              familyRef.current.requests.map((r) => (r.requestId === requestId ? nextReq : r)),
+            )
+            setEditingTx(null)
+            showNotice({ kind: 'success', text: '已更新家庭通知（分類仍為家人通知，尚未入帳）' })
+            return
+          }
+          // 先寫 processing 鎖定，發出人此時取消會被擋下
+          const processingReq: FamilyRequest = { ...baseReq, status: 'processing' }
+          const locked = await updateFamilyRequest(activeSession.accessToken, familySheetId, processingReq)
+          if (!locked) throw new Error('家庭通知鎖定失敗：共享表中找不到該列，請重新同步')
+          const existingTx = transactionsRef.current.find(
+            (tx) => tx.relatedId === requestId && tx.syncState !== 'pendingDelete',
+          )
+          const postedTx: Transaction = existingTx ?? {
+            ...updatedTx,
+            id: `TX-REQ-${requestId}`,
+            relatedId: requestId,
+            createdAt: formatTaipeiDateTime(new Date()),
+            synced: false,
+            syncState: 'pendingCreate' as const,
+          }
+          if (!existingTx) {
+            await appendTransactionsToSheet(
+              activeSession.accessToken,
+              config.spreadsheetId.trim(),
+              config.sheetName.trim() || 'Transactions',
+              [postedTx],
+            )
+          }
+          const acceptedReq: FamilyRequest = {
+            ...processingReq,
+            status: 'accepted',
+            handledAt: formatTaipeiDateTime(new Date()),
+            acceptedTxId: postedTx.id,
+            updatedAt: formatTaipeiDateTime(new Date()),
+          }
+          const flipped = await updateFamilyRequest(activeSession.accessToken, familySheetId, acceptedReq)
+          if (!flipped) throw new Error('交易已入帳，但家庭通知狀態更新失敗，請重新同步確認')
+          if (!existingTx) {
+            updateTransactions([
+              { ...postedTx, synced: true, syncState: 'synced' as const },
+              ...transactionsRef.current,
+            ])
+          }
+          updateFamilyCache(
+            familyRef.current.members,
+            familyRef.current.requests.map((r) => (r.requestId === requestId ? acceptedReq : r)),
+          )
+          setEditingTx(null)
+          showNotice({ kind: 'success', text: '家庭通知已入帳至交易表' })
+        })
+      } catch (err) {
+        showNotice({ kind: 'error', text: err instanceof Error ? err.message : '家庭通知入帳失敗' })
+      } finally {
+        setBusy(false)
+      }
+      return
     }
 
     if (editingTx.id.startsWith('CLOUDINV::')) {
@@ -3875,6 +4428,8 @@ const isForeignToForeignTransfer = (
                               )}
                               {tx.id.startsWith('CLOUDINV::') ? (
                                 <span className="badge pending">雲端發票未入帳</span>
+                              ) : tx.id.startsWith('FAMILYREQ::') ? (
+                                <span className="badge pending">家人通知未入帳</span>
                               ) : (
                                 !tx.synced && <span className="badge pending">待同步</span>
                               )}
@@ -3903,6 +4458,12 @@ const isForeignToForeignTransfer = (
                                 (1:{tx.exchangeRate && tx.exchangeRate > 0 ? tx.exchangeRate : 1})
                               </div>
                             </>
+                          )}
+                          {tx.id.startsWith('FAMILYREQ::') && (
+                            <div className="tx-meta">
+                              {familyRequests.find((r) => r.requestId === tx.relatedId)?.senderName || ''}
+                              {' 通知'}
+                            </div>
                           )}
                           {tx.note && <div className="tx-meta tx-note-full">{tx.note}</div>}
                         </div>
@@ -5130,7 +5691,7 @@ const isForeignToForeignTransfer = (
                   aria-label="複製此筆快速記帳"
                   disabled={busy}
                   onClick={() => handleCopyTransaction(editingTx)}
-                  style={editingTx.id.startsWith('CLOUDINV::') ? { display: 'none' } : undefined}
+                  style={editingTx.id.startsWith('CLOUDINV::') || editingTx.id.startsWith('FAMILYREQ::') ? { display: 'none' } : undefined}
                 >
                   <CopyIcon />
                 </button>
@@ -5141,7 +5702,7 @@ const isForeignToForeignTransfer = (
                   aria-label="刪除此筆"
                   disabled={busy}
                   onClick={() => handleDeleteTransaction(editingTx)}
-                  style={editingTx.id.startsWith('CLOUDINV::') ? { display: 'none' } : undefined}
+                  style={editingTx.id.startsWith('CLOUDINV::') || editingTx.id.startsWith('FAMILYREQ::') ? { display: 'none' } : undefined}
                 >
                   <TrashIcon />
                 </button>
@@ -5312,6 +5873,28 @@ const isForeignToForeignTransfer = (
                 onChange={(e) => setEditTxNote(e.target.value)}
               ></textarea>
             </div>
+            {editingTx.id.startsWith('FAMILYREQ::') && (
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={busy}
+                onClick={() => {
+                  const req = familyRequests.find(
+                    (r) => r.requestId === editingTx.id.slice('FAMILYREQ::'.length),
+                  )
+                  if (req) {
+                    askConfirm(
+                      '拒絕家庭通知？',
+                      `確定要拒絕 ${req.senderName} 的通知嗎？拒絕後發出人會看到已拒絕。`,
+                      '確定拒絕',
+                      () => void handleRejectFamilyRequest(req),
+                    )
+                  }
+                }}
+              >
+                拒絕這筆通知
+              </button>
+            )}
             <div className="row-2">
               <button
                 type="button"
@@ -5978,6 +6561,52 @@ const isForeignToForeignTransfer = (
             </div>
           </section>
 
+
+          <section className="card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  <h2 className="card-title" style={{ marginBottom: 0 }}>家庭通知帳目</h2>
+                  {config.familyLastSyncAt && (
+                    <span className="badge last-sync-badge">
+                      上次同步 {formatTaipeiDateTime(new Date(config.familyLastSyncAt)).slice(5, 16)}
+                    </span>
+                  )}
+                </div>
+                <p className="helper" style={{ margin: '4px 0 0' }}>
+                  {!config.familyEnabled
+                    ? '未啟用'
+                    : !config.familySpreadsheetId
+                      ? '未連結家庭共享試算表'
+                      : !config.familyMemberId
+                        ? '已連結，尚未選擇成員身分'
+                        : `已啟用 · ${familyMembers.find((m) => m.memberId === config.familyMemberId)?.displayName || ''}`}
+                </p>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flex: '0 0 auto' }}>
+                <button
+                  type="button"
+                  className={`icon-btn sync-icon-btn ${familySyncing ? 'active' : ''}`}
+                  title="立即同步家庭通知"
+                  aria-label="立即同步家庭通知"
+                  disabled={busy || !config.familyEnabled || !config.familySpreadsheetId}
+                  onClick={() => void triggerFamilySync(true)}
+                >
+                  <RefreshIcon />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn icon-btn-primary"
+                  title="管理家庭通知帳目"
+                  aria-label="管理家庭通知帳目"
+                  onClick={() => setShowFamilyModal(true)}
+                >
+                  <SettingsIcon />
+                </button>
+              </div>
+            </div>
+          </section>
+
           <section className="card">
             <div
               style={{
@@ -6050,6 +6679,327 @@ const isForeignToForeignTransfer = (
             )}
           </section>
         </>
+      )}
+
+
+      {showFamilyModal && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <div className="sheet-modal">
+            <div className="sheet-header">
+              <h2 className="card-title">家庭通知帳目</h2>
+              <button
+                type="button"
+                className="sheet-close-btn"
+                aria-label="關閉"
+                onClick={() => setShowFamilyModal(false)}
+              >
+                ✕
+              </button>
+            </div>
+            <p className="helper">
+              每位家人各自記自己的帳，透過一份家庭共享試算表互相通知記帳。
+              只有被分享「編輯者」權限的家人才能使用；通知未入帳前只顯示在明細、不計入統計。
+            </p>
+            <div className="field">
+              <label>啟用家庭通知</label>
+              <div className="segmented">
+                <button
+                  type="button"
+                  className={config.familyEnabled ? 'active income' : ''}
+                  onClick={() => {
+                    updateConfig({ familyEnabled: true })
+                    void writeAppConfigToSheet({ familyEnabled: 'TRUE' }, true)
+                  }}
+                >
+                  啟用
+                </button>
+                <button
+                  type="button"
+                  className={!config.familyEnabled ? 'active expense' : ''}
+                  onClick={() => {
+                    updateConfig({ familyEnabled: false })
+                    void writeAppConfigToSheet({ familyEnabled: 'FALSE' }, true)
+                  }}
+                >
+                  停用
+                </button>
+              </div>
+            </div>
+            {config.familySpreadsheetId ? (
+              <div className="banner success">
+                <span>
+                  已連結：<strong>{config.familySpreadsheetTitle || '家庭共享試算表'}</strong>
+                </span>
+                <a
+                  className="link-btn"
+                  href={`https://docs.google.com/spreadsheets/d/${encodeURIComponent(config.familySpreadsheetId)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  開啟 ↗
+                </a>
+              </div>
+            ) : (
+              <p className="helper">尚未連結家庭共享試算表。</p>
+            )}
+            <div className="row-2">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={busy}
+                onClick={() => void handleCreateFamilySheet()}
+              >
+                建立家庭共享表
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={busy}
+                onClick={() => void handlePickFamilySheet()}
+              >
+                選擇家人分享的表
+              </button>
+            </div>
+            <p className="helper">
+              建立者：建立後開啟試算表，將「編輯者」權限分享給家人。
+              家人：用「選擇家人分享的表」挑選被分享的那份表（需編輯權限，檢視權限會被擋下）。
+            </p>
+            {!familyPickerApiKey() && (
+              <div className="field">
+                <label htmlFor="family-api-key">Google Picker API key（選表用）</label>
+                <input
+                  id="family-api-key"
+                  className="input"
+                  type="text"
+                  placeholder="貼上 API key"
+                  value={familyApiKeyInput}
+                  onChange={(e) => setFamilyApiKeyInput(e.target.value)}
+                />
+              </div>
+            )}
+            {config.familySpreadsheetId && (
+              <>
+                <div className="field">
+                  <label htmlFor="family-me">我是誰</label>
+                  <select
+                    id="family-me"
+                    className="select"
+                    value={config.familyMemberId}
+                    onChange={(e) => handleSelectFamilyMember(e.target.value)}
+                  >
+                    <option value="">尚未選擇</option>
+                    {familyMembers.map((m) => (
+                      <option key={m.memberId} value={m.memberId}>
+                        {m.displayName}{m.isActive ? '' : '（停用）'}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field">
+                  <label htmlFor="family-nickname">加入成員（暱稱不可重複）</label>
+                  <div style={{ display: 'flex', gap: '6px' }}>
+                    <input
+                      id="family-nickname"
+                      className="input"
+                      type="text"
+                      maxLength={24}
+                      placeholder="你的暱稱"
+                      value={familyNicknameInput}
+                      onChange={(e) => setFamilyNicknameInput(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      style={{ flex: '0 0 auto' }}
+                      disabled={busy || !familyNicknameInput.trim()}
+                      onClick={() => void handleJoinFamilyMember()}
+                    >
+                      加入
+                    </button>
+                  </div>
+                </div>
+                <div className="field">
+                  <label>家庭成員（{familyMembers.length}）</label>
+                  {familyMembers.length === 0 ? (
+                    <p className="helper">尚無成員，請先加入或按立即同步讀取。</p>
+                  ) : (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                      {familyMembers.map((m) => (
+                        <span key={m.memberId} className={`badge ${m.isActive ? 'synced' : ''}`}>
+                          {m.displayName}{m.memberId === config.familyMemberId ? '（我）' : ''}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={busy || !config.familyMemberId}
+                  onClick={() => {
+                    setFamilySendDate(getTodayDateString())
+                    setShowFamilySendModal(true)
+                  }}
+                >
+                  通知家人記帳
+                </button>
+                <div className="field">
+                  <label>我發出的通知</label>
+                  {familyRequests.filter((r) => r.senderId === config.familyMemberId).length === 0 ? (
+                    <p className="helper">尚無發出的通知。</p>
+                  ) : (
+                    <div className="tx-list">
+                      {familyRequests
+                        .filter((r) => r.senderId === config.familyMemberId)
+                        .slice(0, 20)
+                        .map((req) => (
+                          <div key={req.requestId} className="tx-item">
+                            <div className="tx-card-body">
+                              <div className="tx-card-head">
+                                <div className="tx-title">
+                                  <span>{req.recipientName}</span>
+                                  <span className={`badge ${req.status === 'pending' ? 'pending' : req.status === 'accepted' ? 'synced' : ''}`}>
+                                    {FAMILY_STATUS_LABELS[req.status]}
+                                  </span>
+                                </div>
+                                <span className={`tx-amount ${req.type}`}>
+                                  {req.type === 'expense' ? '-' : '+'}
+                                  {formatMoney(req.amount, req.currency)}
+                                </span>
+                              </div>
+                              <div className="tx-meta">{req.date}{req.note ? ` · ${req.note}` : ''}</div>
+                            </div>
+                            {req.status === 'pending' && (
+                              <button
+                                type="button"
+                                className="btn btn-outline btn-sm"
+                                disabled={busy}
+                                onClick={() =>
+                                  askConfirm(
+                                    '取消通知？',
+                                    `確定要取消給 ${req.recipientName} 的通知嗎？`,
+                                    '確定取消',
+                                    () => void handleCancelFamilyRequest(req),
+                                  )
+                                }
+                              >
+                                取消
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {showFamilySendModal && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" style={{ zIndex: 80 }}>
+          <form className="sheet-modal" onSubmit={handleSendFamilyRequest}>
+            <div className="sheet-header">
+              <h2 className="card-title">通知家人記帳</h2>
+              <button
+                type="button"
+                className="sheet-close-btn"
+                aria-label="關閉"
+                onClick={() => setShowFamilySendModal(false)}
+              >
+                ✕
+              </button>
+            </div>
+            <div className="segmented">
+              <button
+                type="button"
+                className={familySendType === 'expense' ? 'active expense' : ''}
+                onClick={() => setFamilySendType('expense')}
+              >
+                支出
+              </button>
+              <button
+                type="button"
+                className={familySendType === 'income' ? 'active income' : ''}
+                onClick={() => setFamilySendType('income')}
+              >
+                收入
+              </button>
+            </div>
+            <div className="row-2">
+              <div className="field">
+                <label htmlFor="family-send-amount">金額 (TWD)</label>
+                <input
+                  id="family-send-amount"
+                  className="input"
+                  type="number"
+                  inputMode="decimal"
+                  min="0"
+                  step="any"
+                  placeholder="例如 500"
+                  value={familySendAmount}
+                  onChange={(e) => setFamilySendAmount(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="family-send-date">日期</label>
+                <input
+                  id="family-send-date"
+                  className="input"
+                  type="date"
+                  value={familySendDate}
+                  onChange={(e) => setFamilySendDate(e.target.value)}
+                  required
+                />
+              </div>
+            </div>
+            <div className="field">
+              <label htmlFor="family-send-recipient">接收人</label>
+              <select
+                id="family-send-recipient"
+                className="select"
+                value={familySendRecipientId}
+                onChange={(e) => setFamilySendRecipientId(e.target.value)}
+                required
+              >
+                <option value="">請選擇家人</option>
+                {familyMembers
+                  .filter((m) => m.isActive && m.memberId !== config.familyMemberId)
+                  .map((m) => (
+                    <option key={m.memberId} value={m.memberId}>
+                      {m.displayName}
+                    </option>
+                  ))}
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor="family-send-note">備註（選填）</label>
+              <textarea
+                id="family-send-note"
+                className="input note-textarea"
+                rows={3}
+                placeholder="例如 你先墊的停車費"
+                value={familySendNote}
+                onChange={(e) => setFamilySendNote(e.target.value)}
+              ></textarea>
+            </div>
+            <div className="row-2">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={busy}
+                onClick={() => setShowFamilySendModal(false)}
+              >
+                取消
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={busy}>
+                {busy ? '發出中...' : '發出通知'}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       {showArchivedModal && (
@@ -6739,7 +7689,7 @@ const isForeignToForeignTransfer = (
             <p className="helper">
               {confirmAction === 'signOut'
                 ? '登出後將清除目前的 Google 授權工作階段，需重新登入才能同步資料至雲端試算表。'
-                : `將清除瀏覽器本機暫存的紀錄、帳戶、分類、帳本連結、登入狀態與雲端發票同步密鑰設定（Google 雲端試算表內的資料不會被刪除）。${
+                : `將清除瀏覽器本機暫存的紀錄、帳戶、分類、帳本連結、登入狀態、雲端發票同步密鑰與家庭通知本機設定（Google 雲端試算表內的資料不會被刪除）。${
                     totalPendingCount > 0
                       ? `目前尚有 ${totalPendingCount} 項待同步，清除後將遺失。`
                       : ''

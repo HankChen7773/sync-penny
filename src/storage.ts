@@ -5,6 +5,8 @@ import {
   type AuthSession,
   type CategoryItem,
   type CloudInvoice,
+  type FamilyMember,
+  type FamilyRequest,
   type RecurringRule,
   type SyncConfig,
   type Transaction,
@@ -18,6 +20,7 @@ const CONFIG_STORAGE_KEY = 'sync_penny_config_v1'
 const AUTH_SESSION_STORAGE_KEY = 'sync_penny_auth_session_v1'
 const AUTH_HISTORY_STORAGE_KEY = 'sync_penny_has_auth_v1'
 const CLOUD_INVOICES_STORAGE_KEY = 'sync_penny_cloud_invoices_v1'
+const FAMILY_STORAGE_KEY = 'sync_penny_family_v1'
 
 /** 本機資料損壞紀錄：key -> 原始字串（已另存備份），供 App 警告並停止自動 push */
 const corruptedKeys = new Map<string, string>()
@@ -247,6 +250,12 @@ export function loadSyncConfig(): SyncConfig {
     invoiceLastSyncAt: '',
     invoiceKeySetAt: '',
     invoiceAdminSetAt: '',
+    familyEnabled: false,
+    familySpreadsheetId: '',
+    familySpreadsheetTitle: '',
+    familyMemberId: '',
+    familyLastSyncAt: '',
+    familyPickerApiKey: '',
   }
 
   try {
@@ -273,6 +282,12 @@ export function loadSyncConfig(): SyncConfig {
       invoiceLastSyncAt: parsed.invoiceLastSyncAt?.trim() || '',
       invoiceKeySetAt: parsed.invoiceKeySetAt?.trim() || '',
       invoiceAdminSetAt: parsed.invoiceAdminSetAt?.trim() || '',
+      familyEnabled: parsed.familyEnabled === true,
+      familySpreadsheetId: parsed.familySpreadsheetId?.trim() || '',
+      familySpreadsheetTitle: parsed.familySpreadsheetTitle?.trim() || '',
+      familyMemberId: parsed.familyMemberId?.trim() || '',
+      familyLastSyncAt: parsed.familyLastSyncAt?.trim() || '',
+      familyPickerApiKey: parsed.familyPickerApiKey?.trim() || '',
     }
   } catch {
     noteCorruption(CONFIG_STORAGE_KEY, localStorage.getItem(CONFIG_STORAGE_KEY))
@@ -335,6 +350,7 @@ export function clearAllLocalData(): void {
     AUTH_SESSION_STORAGE_KEY,
     AUTH_HISTORY_STORAGE_KEY,
     CLOUD_INVOICES_STORAGE_KEY,
+    FAMILY_STORAGE_KEY,
   ]
   for (const key of keys) {
     localStorage.removeItem(key)
@@ -361,6 +377,30 @@ export function loadCloudInvoices(): CloudInvoice[] {
 
 export function saveCloudInvoices(invoices: CloudInvoice[]): void {
   safeSetItem(CLOUD_INVOICES_STORAGE_KEY, JSON.stringify(invoices))
+}
+
+export interface FamilyCache {
+  members: FamilyMember[]
+  requests: FamilyRequest[]
+}
+
+export function loadFamilyCache(): FamilyCache {
+  try {
+    const raw = localStorage.getItem(FAMILY_STORAGE_KEY)
+    if (!raw) return { members: [], requests: [] }
+    const parsed = JSON.parse(raw) as Partial<FamilyCache>
+    return {
+      members: Array.isArray(parsed.members) ? parsed.members : [],
+      requests: Array.isArray(parsed.requests) ? parsed.requests : [],
+    }
+  } catch {
+    noteCorruption(FAMILY_STORAGE_KEY, localStorage.getItem(FAMILY_STORAGE_KEY))
+    return { members: [], requests: [] }
+  }
+}
+
+export function saveFamilyCache(cache: FamilyCache): void {
+  safeSetItem(FAMILY_STORAGE_KEY, JSON.stringify(cache))
 }
 
 /**
