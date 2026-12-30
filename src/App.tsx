@@ -28,6 +28,8 @@ import {
   fetchRecurringFromSheet,
   fetchTransactionsFromSheet,
   findOrCreateSyncPennySpreadsheet,
+  listExistingSyncPennySpreadsheets,
+  verifySpreadsheetAccess,
   renameCategoryInTransactionsSheet,
   syncAccountsToSheet,
   syncAppConfigToSheet,
@@ -40,6 +42,8 @@ import {
 import {
   clearAllLocalData,
   clearAuthSession,
+  getCorruptedStorageKeys,
+  setStorageErrorHandler,
   hasGoogleAuthHistory,
   loadAccounts,
   loadAuthSession,
@@ -275,6 +279,34 @@ const TagIcon = () => (
   </svg>
 )
 
+/** 金額四捨五入到分 */
+function round2(n: number): number {
+  return Math.round(n * 100) / 100
+}
+
+/** 是否為手續費附屬紀錄（relatedId 指向主轉帳） */
+function isFeeTx(tx: Transaction, all: Transaction[]): boolean {
+  return (
+    tx.type === 'expense' &&
+    tx.category === '手續費' &&
+    Boolean(tx.relatedId) &&
+    all.some((t) => t.id === tx.relatedId && t.type === 'transfer')
+  )
+}
+
+/** Web App URL 格式驗證（第 3 項） */
+function isValidScriptUrl(url: string): boolean {
+  return /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(url.trim())
+}
+
+/** 產生長隨機密鑰（前端一鍵產生，使用者只保管） */
+function generateSecret(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789'
+  const bytes = new Uint8Array(32)
+  crypto.getRandomValues(bytes)
+  return Array.from(bytes, (b) => chars[b % chars.length]).join('')
+}
+
 function App() {
   const [tab, setTab] = useState<Tab>('list')
   const [accounts, setAccounts] = useState<Account[]>(() => loadAccounts())
@@ -287,6 +319,28 @@ function App() {
   )
   const [config, setConfig] = useState<SyncConfig>(() => loadSyncConfig())
   const configRef = useRef(config)
+  const transactionsRef = useRef(transactions)
+  const accountsRef = useRef(accounts)
+  const categoriesRef = useRef(categoriesList)
+  const recurringRef = useRef(recurringRules)
+  // 全服務同步序列化佇列：pull/push/發票同步一次只跑一個
+  const syncQueueRef = useRef<Promise<unknown>>(Promise.resolve())
+  const enqueueSync = <T,>(task: () => Promise<T>): Promise<T> => {
+    const run = syncQueueRef.current.then(task, task)
+    syncQueueRef.current = run.catch(() => undefined)
+    return run
+  }
+  // 主檔本機待辦標記：離線改過的主檔 pull 時不被遠端覆蓋
+  const [masterDirty, setMasterDirty] = useState({ accounts: false, categories: false, recurring: false })
+  const masterDirtyRef = useRef(masterDirty)
+  const markMasterDirty = (key: 'accounts' | 'categories' | 'recurring', dirty: boolean) => {
+    if (masterDirtyRef.current[key] !== dirty) {
+      masterDirtyRef.current = { ...masterDirtyRef.current, [key]: dirty }
+      setMasterDirty(masterDirtyRef.current)
+    }
+  }
+  const pullInFlightRef = useRef(false)
+  const triggerInFlightRef = useRef<Set<string>>(new Set())
   const [cloudInvoices, setCloudInvoices] = useState<CloudInvoice[]>(() => loadCloudInvoices())
   const updateCloudInvoices = (list: CloudInvoice[]) => {
     setCloudInvoices(list)
@@ -295,6 +349,8 @@ function App() {
   const [invoiceScriptUrlInput, setInvoiceScriptUrlInput] = useState('')
   const [invoiceTokenInput, setInvoiceTokenInput] = useState('')
   const [invoiceKeyInput, setInvoiceKeyInput] = useState('')
+  const [adminTokenInput, setAdminTokenInput] = useState('')
+  const [generatedAdminToken, setGeneratedAdminToken] = useState('')
   const invoiceSyncInFlightRef = useRef(false)
   const [invoiceSyncing, setInvoiceSyncing] = useState(false)
   const [authSession, setAuthSession] = useState<AuthSession | null>(() => loadAuthSession())
@@ -323,6 +379,19 @@ function App() {
     const timer = window.setTimeout(() => setNotice(null), 5000)
     return () => window.clearTimeout(timer)
   }, [notice])
+
+  useEffect(() => {
+    setStorageErrorHandler((message) => showNotice({ kind: 'error', text: message }))
+    const corrupted = getCorruptedStorageKeys()
+    if (corrupted.length > 0) {
+      showNotice({
+        kind: 'error',
+        text: '偵測到本機資料損壞，已保留原始備份並停止自動同步，請從 Google Sheet 重新讀取',
+      })
+    }
+    return () => setStorageErrorHandler(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // 通用二次確認對話框（刪除/取消/關閉編輯頁前確認，避免誤觸）
   const [confirmDialog, setConfirmDialog] = useState<{
@@ -448,6 +517,24 @@ const isForeignToForeignTransfer = (
     return virtualAccounts.filter((a) => !physical || a.type === physical.type)
   }
   const virtualAccountsOf = (physicalId: string) => virtualAccountsForPhysical(physicalId)
+  /** 虛擬標籤正負項與實體不符時清除（第 4 項） */
+  const clearMismatchedVirtual = (physicalId: string, virtualId: string): string => {
+    if (!virtualId) return ''
+    const physical = accounts.find((a) => a.id === physicalId)
+    const virtual = accounts.find((a) => a.id === virtualId)
+    return physical && virtual && physical.type === virtual.type ? virtualId : ''
+  }
+  const validateVirtualPair = (physicalId: string, virtualId: string): boolean => {
+    if (!virtualId) return true
+    const physical = accounts.find((a) => a.id === physicalId)
+    const virtual = accounts.find((a) => a.id === virtualId)
+    return Boolean(physical && virtual && physical.type === virtual.type)
+  }
+  const isSameCurrencyTransfer = (fromId: string, toId: string): boolean => {
+    const from = accounts.find((a) => a.id === fromId)
+    const to = accounts.find((a) => a.id === toId)
+    return Boolean(from && to && (from.currency || 'TWD') === (to.currency || 'TWD'))
+  }
   const accountNameMap = useMemo(() => {
     return new Map(accounts.map((a) => [a.id, a.name]))
   }, [accounts])
@@ -547,9 +634,18 @@ const isForeignToForeignTransfer = (
   }, [authSession, isSheetConfigured, config.clientId])
 
   const pendingTransactions = useMemo(
-    () => transactions.filter((t) => !t.synced),
+    () => transactions.filter((t) => (t.syncState ?? (t.synced ? 'synced' : 'pendingCreate')) !== 'synced'),
     [transactions],
   )
+  const visibleTransactions = useMemo(
+    () => transactions.filter((t) => t.syncState !== 'pendingDelete'),
+    [transactions],
+  )
+  const pendingMasterCount =
+    (masterDirty.accounts ? 1 : 0) +
+    (masterDirty.categories ? 1 : 0) +
+    (masterDirty.recurring ? 1 : 0)
+  const totalPendingCount = pendingTransactions.length + pendingMasterCount
 
   const [todayLabelDate] = useState<string>(() => getTodayDateString())
   const [yesterdayLabelDate] = useState<string>(() => getYesterdayDateString())
@@ -599,6 +695,7 @@ const isForeignToForeignTransfer = (
   })
   const [recToVirtualAccountId, setRecToVirtualAccountId] = useState('')
   const [recDayOfMonth, setRecDayOfMonth] = useState('')
+  const [recFeeInput, setRecFeeInput] = useState('')
   const [recNote, setRecNote] = useState('')
   const recurringCheckInFlightRef = useRef(false)
   const startupRecurringDoneRef = useRef(false)
@@ -614,6 +711,7 @@ const isForeignToForeignTransfer = (
   const [editTxToVirtualAccountId, setEditTxToVirtualAccountId] = useState('')
   const [editTxNote, setEditTxNote] = useState('')
   const [editTxExchangeRate, setEditTxExchangeRate] = useState('1')
+  const [editTxFee, setEditTxFee] = useState('')
   // 新增表單重置：每次打開都是乾淨的，不殘留上次取消的輸入
   const resetAddTxForm = () => {
     setTxType('expense')
@@ -653,6 +751,7 @@ const isForeignToForeignTransfer = (
     setRecToVirtualAccountId('')
     setRecExchangeRate('1')
     setRecDayOfMonth('')
+    setRecFeeInput('')
     setRecNote('')
   }
 
@@ -665,13 +764,13 @@ const isForeignToForeignTransfer = (
   const addTxFormValue = () =>
     JSON.stringify([txType, amountInput, category, date, accountId, virtualAccountId, toAccountId, toVirtualAccountId, feeInput, exchangeRateInput, note])
   const editTxFormValue = () =>
-    JSON.stringify([editTxDate, editTxAmount, editTxCategory, editTxAccountId, editTxVirtualAccountId, editTxToAccountId, editTxToVirtualAccountId, editTxNote, editTxExchangeRate])
+    JSON.stringify([editTxDate, editTxAmount, editTxCategory, editTxAccountId, editTxVirtualAccountId, editTxToAccountId, editTxToVirtualAccountId, editTxNote, editTxExchangeRate, editTxFee])
   const addAccountFormValue = () =>
     JSON.stringify([accKind, accType, accParentId, accName, accCurrency, accInitialBalance, accNote])
   const addCategoryFormValue = () =>
     JSON.stringify([catManageType, newCatParentId, newCatName])
   const recurringFormValue = () =>
-    JSON.stringify([recTxType, recCategory, recAmount, recAccountId, recVirtualAccountId, recToAccountId, recToVirtualAccountId, recExchangeRate, recDayOfMonth, recNote])
+    JSON.stringify([recTxType, recCategory, recAmount, recAccountId, recVirtualAccountId, recToAccountId, recToVirtualAccountId, recExchangeRate, recDayOfMonth, recFeeInput, recNote])
   useEffect(() => {
     if (showAddTxModal) addTxSnapshotRef.current = addTxFormValue()
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -793,7 +892,7 @@ const isForeignToForeignTransfer = (
   )
 
   const groupedTransactions = useMemo(() => {
-    let source = [...transactions, ...cloudInvoicePseudoTxs]
+    let source = [...visibleTransactions, ...cloudInvoicePseudoTxs]
     if (listDateMode === 'range' && (listRangeStart || listRangeEnd)) {
       source = source.filter(
         (tx) =>
@@ -839,15 +938,16 @@ const isForeignToForeignTransfer = (
               ? `昨天 · ${dateKey}`
               : dateKey
         const dailyExpenseByCurrency = new Map<string, number>()
+        const accountsMapForDaily = new Map(accounts.map((a) => [a.id, a]))
         for (const i of items) {
           if (i.type !== 'expense') continue
-          const cur = txCurrency(i, new Map(accounts.map((a) => [a.id, a])))
+          const cur = txCurrency(i, accountsMapForDaily)
           dailyExpenseByCurrency.set(cur, (dailyExpenseByCurrency.get(cur) ?? 0) + i.amount)
         }
         return { dateKey, label, items, dailyExpenseByCurrency }
       })
   }, [
-    transactions,
+    visibleTransactions,
     cloudInvoicePseudoTxs,
     accounts,
     listFilterDate,
@@ -873,7 +973,7 @@ const isForeignToForeignTransfer = (
       (!accDetailRangeStart || date >= accDetailRangeStart) &&
       (!accDetailRangeEnd || date <= accDetailRangeEnd)
 
-    const items = transactions
+    const items = visibleTransactions
       .filter(
         (tx) =>
           inPeriod(tx.date) &&
@@ -884,27 +984,36 @@ const isForeignToForeignTransfer = (
       )
       .sort((a, b) => b.date.localeCompare(a.date))
 
-    let periodNet = 0
+    // 小計依幣別分開（虛擬帳戶不跨幣別相加）；負債帳戶套符號與逐筆一致
+    const accountsMap = new Map(accounts.map((a) => [a.id, a]))
+    const periodNetByCurrency = new Map<string, number>()
+    const addNet = (currency: string, delta: number) =>
+      periodNetByCurrency.set(currency, (periodNetByCurrency.get(currency) ?? 0) + delta)
     for (const tx of items) {
+      const cur = txCurrency(tx, accountsMap)
       if (tx.type === 'income') {
-        periodNet += tx.amount
+        addNet(cur, tx.amount)
       } else if (tx.type === 'expense') {
-        periodNet -= tx.amount
+        addNet(cur, -tx.amount)
       } else if (tx.type === 'transfer') {
         const fromInScope = inScope(tx.accountId, tx.virtualAccountId)
         const toInScope = Boolean(
           tx.toAccountId && inScope(tx.toAccountId, tx.toVirtualAccountId),
         )
-        if (fromInScope && !toInScope) periodNet -= tx.amount
-        else if (!fromInScope && toInScope) periodNet += txToAmount(tx)
+        if (fromInScope && !toInScope) addNet(cur, -tx.amount)
+        else if (!fromInScope && toInScope) addNet(tx.toCurrency || cur, txToAmount(tx))
         else if (fromInScope && toInScope && tx.accountId !== tx.toAccountId) {
-          periodNet += txToAmount(tx) - tx.amount
+          addNet(tx.toCurrency || cur, txToAmount(tx))
+          addNet(cur, -tx.amount)
         }
       }
     }
+    if (target.type === 'liability') {
+      for (const [cur, net] of periodNetByCurrency) periodNetByCurrency.set(cur, -net)
+    }
 
-    return { account: target, items, periodNet }
-  }, [detailAccountId, accDetailRangeStart, accDetailRangeEnd, accounts, transactions])
+    return { account: target, items, periodNetByCurrency }
+  }, [detailAccountId, accDetailRangeStart, accDetailRangeEnd, accounts, visibleTransactions])
 
   const selectedCategoryDetails = useMemo(() => {
     if (!detailCategoryId) return null
@@ -921,7 +1030,7 @@ const isForeignToForeignTransfer = (
       (!catDetailRangeStart || date >= catDetailRangeStart) &&
       (!catDetailRangeEnd || date <= catDetailRangeEnd)
 
-    const items = transactions
+    const items = visibleTransactions
       .filter(
         (tx) =>
           inPeriod(tx.date) &&
@@ -938,12 +1047,12 @@ const isForeignToForeignTransfer = (
     }
     const totalAmount = items.reduce((sum, tx) => sum + tx.amount, 0)
     return { category: target, items, totalAmount, totalsByCurrency }
-  }, [detailCategoryId, catDetailRangeStart, catDetailRangeEnd, categoriesList, transactions, accounts])
+  }, [detailCategoryId, catDetailRangeStart, catDetailRangeEnd, categoriesList, visibleTransactions, accounts])
 
   // 總金額彙總表：單次掃描算完並快取，進出頁面不重算（項目 11）
   const aggregates = useMemo(
-    () => computeAggregates(accounts, categoriesList, transactions),
-    [accounts, categoriesList, transactions],
+    () => computeAggregates(accounts, categoriesList, visibleTransactions),
+    [accounts, categoriesList, visibleTransactions],
   )
   const accountBalances = aggregates.accountBalances
   const accountsById = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts])
@@ -966,21 +1075,25 @@ const isForeignToForeignTransfer = (
   }
 
   const updateTransactions = (next: Transaction[]) => {
+    transactionsRef.current = next
     setTransactions(next)
     saveTransactions(next)
   }
 
   const updateAccounts = (next: Account[]) => {
+    accountsRef.current = next
     setAccounts(next)
     saveAccounts(next)
   }
 
   const updateCategories = (next: CategoryItem[]) => {
+    categoriesRef.current = next
     setCategoriesList(next)
     saveCategories(next)
   }
 
   const updateRecurringRules = (next: RecurringRule[]) => {
+    recurringRef.current = next
     setRecurringRules(next)
     saveRecurringRules(next)
   }
@@ -1010,6 +1123,26 @@ const isForeignToForeignTransfer = (
       if (summarySyncTimerRef.current) window.clearTimeout(summarySyncTimerRef.current)
     }
   }, [aggregates, accounts, authSession, config.spreadsheetId, config.summarySheetName])
+
+  /** pull 合併：遠端為基準，本機待辦（待新增/待更新/待刪除）優先保留 */
+  const mergeRemoteTransactions = (remoteTx: Transaction[], localTx: Transaction[]) => {
+    const localById = new Map(localTx.map((t) => [t.id, t]))
+    const merged: Transaction[] = []
+    const seen = new Set<string>()
+    for (const remote of [...remoteTx].reverse()) {
+      seen.add(remote.id)
+      const local = localById.get(remote.id)
+      const state = local?.syncState ?? (local?.synced ? 'synced' : 'pendingCreate')
+      if (local && state !== 'synced') merged.push(local)
+      else merged.push(remote)
+    }
+    for (const local of localTx) {
+      if (seen.has(local.id)) continue
+      const state = local.syncState ?? (local.synced ? 'synced' : 'pendingCreate')
+      if (state !== 'synced') merged.push(local)
+    }
+    return merged
+  }
 
   const processDueRecurringRules = async (
     rulesList: RecurringRule[],
@@ -1042,14 +1175,27 @@ const isForeignToForeignTransfer = (
         if (rule.txType === 'transfer' && (!rule.toAccountId || (rule.toAccountId === rule.accountId && (rule.toVirtualAccountId || '') === (rule.virtualAccountId || '')))) {
           continue
         }
-        if (rule.lastPostedMonth === currentMonth) continue
-
-        const scheduledDate = getScheduledDateForMonth(currentMonth, rule.dayOfMonth)
+        // 逐月補登：從 lastPostedMonth 下一月補到當月（無紀錄時只補當月，避免歷史爆量）
+        const monthsToPost: string[] = []
+        if (rule.lastPostedMonth && rule.lastPostedMonth < currentMonth) {
+          let [yy, mm] = rule.lastPostedMonth.split('-').map(Number)
+          for (let guard = 0; guard < 24; guard++) {
+            mm += 1
+            if (mm > 12) { mm = 1; yy += 1 }
+            const mStr = `${yy}-${String(mm).padStart(2, '0')}`
+            if (mStr > currentMonth) break
+            monthsToPost.push(mStr)
+          }
+        } else if (rule.lastPostedMonth !== currentMonth) {
+          monthsToPost.push(currentMonth)
+        }
+        for (const postMonth of monthsToPost) {
+        const scheduledDate = getScheduledDateForMonth(postMonth, rule.dayOfMonth)
         if (scheduledDate > todayStr) continue
 
         const alreadyPosted =
-          txList.some((tx) => tx.relatedId === rule.id && tx.date.startsWith(currentMonth)) ||
-          newTxs.some((tx) => tx.relatedId === rule.id && tx.date.startsWith(currentMonth))
+          txList.some((tx) => tx.relatedId === rule.id && tx.date.startsWith(postMonth)) ||
+          newTxs.some((tx) => tx.relatedId === rule.id && tx.date.startsWith(postMonth))
         if (alreadyPosted) {
           updatedRuleIds.add(rule.id)
           continue
@@ -1085,8 +1231,30 @@ const isForeignToForeignTransfer = (
             rule.txType === 'transfer'
               ? Math.round(rule.amount * ruleRate * 100) / 100
               : undefined,
+          syncState: 'pendingCreate',
         })
+        if (rule.txType === 'transfer' && rule.fee && rule.fee > 0) {
+          const mainTx = newTxs[newTxs.length - 1]
+          newTxs.push({
+            id: generateTransactionId(scheduledDate, 'FEE'),
+            date: scheduledDate,
+            type: 'expense',
+            category: '手續費',
+            amount: round2(rule.fee),
+            accountId: rule.accountId,
+            virtualAccountId: rule.virtualAccountId || '',
+            toAccountId: '',
+            toVirtualAccountId: '',
+            note: `轉帳至 ${accounts.find((a) => a.id === rule.toAccountId)?.name || rule.toAccountId} 手續費`,
+            createdAt: nowIso,
+            relatedId: mainTx.id,
+            synced: false,
+            syncState: 'pendingCreate',
+            currency: accounts.find((a) => a.id === rule.accountId)?.currency || 'TWD',
+          })
+        }
         updatedRuleIds.add(rule.id)
+        }
       }
 
       if (newTxs.length === 0 && updatedRuleIds.size === 0) {
@@ -1111,7 +1279,9 @@ const isForeignToForeignTransfer = (
               newTxs,
             )
             const postedIds = new Set(newTxs.map((t) => t.id))
-            nextTxs = nextTxs.map((t) => (postedIds.has(t.id) ? { ...t, synced: true } : t))
+            nextTxs = nextTxs.map((t) =>
+              postedIds.has(t.id) ? { ...t, synced: true, syncState: 'synced' as const } : t,
+            )
             updateTransactions(nextTxs)
           }
           await syncRecurringToSheet(
@@ -1149,9 +1319,39 @@ const isForeignToForeignTransfer = (
       setGoogleAuthHistory(true)
       setAuthSession(session)
 
+      // 絕對 ID 綁定優先；ID 存取失敗且同名多份時讓使用者選；找不到要新建前先警告
+      let preferredId = configRef.current.spreadsheetId?.trim() || ''
+      if (preferredId && !(await verifySpreadsheetAccess(session.accessToken, preferredId))) {
+        preferredId = ''
+        const candidates = await listExistingSyncPennySpreadsheets(session.accessToken)
+        if (candidates.length > 1) {
+          const choice = window.prompt(
+            `找到 ${candidates.length} 份同名帳本，請輸入要連結的編號：\n` +
+              candidates.map((c, i) => `${i + 1}. ${c.spreadsheetTitle} (${c.spreadsheetId.slice(0, 8)}…)`).join('\n'),
+            '1',
+          )
+          const picked = candidates[Number(choice) - 1]
+          if (picked) preferredId = picked.spreadsheetId
+        } else if (candidates.length === 0) {
+          const pendingCount = transactionsRef.current.filter(
+            (t) => (t.syncState ?? (t.synced ? 'synced' : 'pendingCreate')) !== 'synced',
+          ).length
+          const ok = window.confirm(
+            '找不到既有帳本，將建立新的試算表。' +
+              (pendingCount > 0
+                ? `本機有 ${pendingCount} 筆待同步紀錄，建立新帳本會清除本機資料，確定要繼續嗎？`
+                : '確定要建立嗎？'),
+          )
+          if (!ok) {
+            setBusy(false)
+            return
+          }
+        }
+      }
       const sheet = await findOrCreateSyncPennySpreadsheet(
         session.accessToken,
         'SyncPenny 帳本',
+        preferredId,
         config.sheetName || 'Transactions',
         config.accountsSheetName || 'Accounts',
         config.categoriesSheetName || 'Categories',
@@ -1239,9 +1439,10 @@ const isForeignToForeignTransfer = (
           )
         }
 
-        const remoteIds = new Set(remoteTx.map((r) => r.id))
-        const localPendingOnly = transactions.filter((t) => !t.synced && !remoteIds.has(t.id))
-        const merged = migrateTransactionAccountRefs(effectiveAccounts, [...localPendingOnly, ...remoteTx.reverse()])
+        const merged = migrateTransactionAccountRefs(
+          effectiveAccounts,
+          mergeRemoteTransactions(remoteTx, transactionsRef.current),
+        )
         updateTransactions(merged)
 
         const recResult = await processDueRecurringRules(
@@ -1282,6 +1483,14 @@ const isForeignToForeignTransfer = (
   }
 
   const handleClearLocalCache = () => {
+    if (totalPendingCount > 0) {
+      const ok = window.confirm(
+        `尚有 ${totalPendingCount} 項待同步（交易 ${pendingTransactions.length} 筆` +
+          (pendingMasterCount > 0 ? `、主檔 ${pendingMasterCount} 類` : '') +
+          '），清除後將遺失且無法回復。建議先同步再清除，仍要清除嗎？',
+      )
+      if (!ok) return
+    }
     if (authSession?.accessToken) {
       revokeGoogleAccessToken(authSession.accessToken)
     }
@@ -1306,49 +1515,79 @@ const isForeignToForeignTransfer = (
   }
 
   const syncPendingToGoogle = async (targetList?: Transaction[]) => {
-    const list = targetList ?? transactions
-    const pending = list.filter((t) => !t.synced)
-    if (pending.length === 0) return
-
-    if (!config.spreadsheetId.trim()) {
-      showNotice({ kind: 'error', text: '尚未設定目標 Google Sheet，請先到「設定」完成連線' })
-      return
-    }
-
-    const activeSession = await ensureGoogleAuthSession()
-    if (!activeSession) {
-      showNotice({ kind: 'error', text: 'Google 授權已過期或尚未登入，請到「設定」重新授權後再同步' })
-      return
-    }
-
-    setBusy(true)
-    try {
-      await appendTransactionsToSheet(
-        activeSession.accessToken,
-        config.spreadsheetId.trim(),
-        config.sheetName.trim() || 'Transactions',
-        pending,
-      )
-      const pendingIds = new Set(pending.map((p) => p.id))
-      const updated = list.map((item) =>
-        pendingIds.has(item.id) ? { ...item, synced: true } : item,
-      )
-      updateTransactions(updated)
-      showNotice({
-        kind: 'success',
-        text: `已成功同步 ${pending.length} 筆紀錄至 Google Sheet！`,
-      })
-    } catch (err) {
-      showNotice({
-        kind: 'error',
-        text: err instanceof Error ? err.message : '同步失敗，資料仍安全保存在本地',
-      })
-    } finally {
-      setBusy(false)
-    }
+    return enqueueSync(async () => {
+      const list = targetList ?? transactionsRef.current
+      const stateOf = (t: Transaction) =>
+        t.syncState ?? (t.synced ? 'synced' : 'pendingCreate')
+      const pending = list.filter((t) => stateOf(t) !== 'synced')
+      if (pending.length === 0) return
+      if (getCorruptedStorageKeys().length > 0) {
+        showNotice({ kind: 'error', text: '本機資料損壞，已停止同步，請先從 Google Sheet 重新讀取' })
+        return
+      }
+      if (!configRef.current.spreadsheetId.trim()) {
+        showNotice({ kind: 'error', text: '尚未設定目標 Google Sheet，請先到「設定」完成連線' })
+        return
+      }
+      const activeSession = await ensureGoogleAuthSession()
+      if (!activeSession) {
+        showNotice({ kind: 'error', text: 'Google 授權已過期或尚未登入，請到「設定」重新授權後再同步' })
+        return
+      }
+      const sheetId = configRef.current.spreadsheetId.trim()
+      const sheetName = configRef.current.sheetName.trim() || 'Transactions'
+      setBusy(true)
+      try {
+        const creates = pending.filter((t) => stateOf(t) === 'pendingCreate')
+        const updates = pending.filter((t) => stateOf(t) === 'pendingUpdate')
+        const deletes = pending.filter((t) => stateOf(t) === 'pendingDelete')
+        if (creates.length > 0) {
+          await appendTransactionsToSheet(activeSession.accessToken, sheetId, sheetName, creates)
+        }
+        for (const tx of updates) {
+          const ok = await updateTransactionInSheet(activeSession.accessToken, sheetId, sheetName, tx)
+          if (!ok) {
+            await appendTransactionsToSheet(activeSession.accessToken, sheetId, sheetName, [tx])
+          }
+        }
+        if (deletes.length > 0) {
+          await deleteTransactionsFromSheet(
+            activeSession.accessToken,
+            sheetId,
+            sheetName,
+            deletes.map((t) => t.id),
+          )
+        }
+        const doneIds = new Set(pending.map((p) => p.id))
+        const updated = transactionsRef.current
+          .filter((t) => !(doneIds.has(t.id) && stateOf(t) === 'pendingDelete'))
+          .map((item) =>
+            doneIds.has(item.id) ? { ...item, synced: true, syncState: 'synced' as const } : item,
+          )
+        updateTransactions(updated)
+        showNotice({ kind: 'success', text: `已成功同步 ${pending.length} 筆紀錄至 Google Sheet！` })
+      } catch (err) {
+        showNotice({
+          kind: 'error',
+          text: err instanceof Error ? err.message : '同步失敗，資料仍安全保存在本地',
+        })
+      } finally {
+        setBusy(false)
+      }
+    })
   }
 
   const pullFromSheet = async (silent = false) => {
+    if (pullInFlightRef.current) return
+    pullInFlightRef.current = true
+    try {
+      return await enqueueSync(() => pullFromSheetInner(silent))
+    } finally {
+      pullInFlightRef.current = false
+    }
+  }
+
+  const pullFromSheetInner = async (silent = false) => {
     if (!config.spreadsheetId.trim()) {
       if (!silent) {
         showNotice({ kind: 'error', text: '請先登入 Google 並設定試算表' })
@@ -1403,7 +1642,14 @@ const isForeignToForeignTransfer = (
         : remoteKeySetAtRaw
       const appConfigPatch: Record<string, string> = {}
       if (remoteInvoiceUrl && remoteInvoiceUrl !== configRef.current.invoiceScriptUrl) {
-        updateConfig({ invoiceScriptUrl: remoteInvoiceUrl })
+        if (!isValidScriptUrl(remoteInvoiceUrl)) {
+          showNotice({ kind: 'error', text: '試算表中的 Web App URL 格式異常，已拒絕自動套用' })
+        } else if (
+          !configRef.current.invoiceScriptUrl ||
+          window.confirm('試算表中的 Web App URL 與本機不同，確定要套用試算表的 URL 嗎？')
+        ) {
+          updateConfig({ invoiceScriptUrl: remoteInvoiceUrl })
+        }
       } else if (!remoteInvoiceUrl && configRef.current.invoiceScriptUrl?.trim()) {
         appConfigPatch.invoiceScriptUrl = configRef.current.invoiceScriptUrl.trim()
       }
@@ -1424,21 +1670,31 @@ const isForeignToForeignTransfer = (
       }
       updateCloudInvoices(remoteCloudInvoices)
 
-      if (remoteAccounts.length > 0) {
+      // 主檔本機有待辦時不被遠端覆蓋
+      if (remoteAccounts.length > 0 && !masterDirtyRef.current.accounts) {
         updateAccounts(remoteAccounts)
       }
-      if (remoteCategories.length > 0) {
+      if (remoteCategories.length > 0 && !masterDirtyRef.current.categories) {
         updateCategories(remoteCategories)
       }
-      const effectiveAccounts = remoteAccounts.length > 0 ? remoteAccounts : accounts
-        const effectiveRules = migrateRecurringAccountRefs(effectiveAccounts, remoteRecurring.length > 0 ? remoteRecurring : recurringRules)
-      if (remoteRecurring.length > 0) {
+      const effectiveAccounts =
+        remoteAccounts.length > 0 && !masterDirtyRef.current.accounts
+          ? remoteAccounts
+          : accountsRef.current
+      const effectiveRules = migrateRecurringAccountRefs(
+        effectiveAccounts,
+        remoteRecurring.length > 0 && !masterDirtyRef.current.recurring
+          ? remoteRecurring
+          : recurringRef.current,
+      )
+      if (remoteRecurring.length > 0 && !masterDirtyRef.current.recurring) {
         updateRecurringRules(effectiveRules)
       }
 
-      const remoteIds = new Set(remoteTx.map((r) => r.id))
-      const localPendingOnly = transactions.filter((t) => !t.synced && !remoteIds.has(t.id))
-      const merged = migrateTransactionAccountRefs(effectiveAccounts, [...localPendingOnly, ...remoteTx.reverse()])
+      const merged = migrateTransactionAccountRefs(
+        effectiveAccounts,
+        mergeRemoteTransactions(remoteTx, transactionsRef.current),
+      )
       updateTransactions(merged)
 
       const recResult = await processDueRecurringRules(
@@ -1583,6 +1839,10 @@ const isForeignToForeignTransfer = (
       showNotice({ kind: 'error', text: '請輸入 Web App URL' })
       return
     }
+    if (!isValidScriptUrl(nextUrl)) {
+      showNotice({ kind: 'error', text: 'Web App URL 格式不正確（應為 script.google.com/macros/s/.../exec）' })
+      return
+    }
     updateConfig({ invoiceScriptUrl: nextUrl })
     setInvoiceScriptUrlInput('')
     const written = await writeAppConfigToSheet({ invoiceScriptUrl: nextUrl })
@@ -1590,6 +1850,54 @@ const isForeignToForeignTransfer = (
       showNotice({ kind: 'success', text: 'Web App URL 已儲存並寫入試算表' })
     } else if (!configRef.current.spreadsheetId.trim()) {
       showNotice({ kind: 'success', text: 'Web App URL 已儲存於本機（尚未連結試算表）' })
+    }
+  }
+
+  const postToScript = async (payload: Record<string, unknown>) => {
+    const url = invoiceScriptUrlInput.trim() || configRef.current.invoiceScriptUrl?.trim()
+    if (!url || !isValidScriptUrl(url)) throw new Error('Web App URL 未設定或格式不正確')
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload),
+      redirect: 'follow',
+    })
+    const data = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null
+    if (!data?.ok) throw new Error(data?.error || 'Apps Script 無回應')
+    return data
+  }
+
+  /** 換同步密鑰：前端產生長隨機，需管理密鑰授權（首次啟用以舊密鑰授權設定管理密鑰） */
+  const handleRotateSyncToken = async () => {
+    const adminToken = adminTokenInput.trim()
+    if (!adminToken && !generatedAdminToken) {
+      showNotice({ kind: 'error', text: '請先輸入管理密鑰（首次啟用請先產生管理密鑰並保管）' })
+      return
+    }
+    setBusy(true)
+    try {
+      if (generatedAdminToken) {
+        await postToScript({
+          token: configRef.current.invoiceTriggerToken,
+          action: 'setAdminToken',
+          newToken: generatedAdminToken,
+        })
+      }
+      const nextToken = generateSecret()
+      await postToScript({
+        adminToken: adminToken || generatedAdminToken,
+        action: 'setSyncToken',
+        newToken: nextToken,
+      })
+      updateConfig({ invoiceTriggerToken: nextToken })
+      setInvoiceTokenInput('')
+      setAdminTokenInput('')
+      setGeneratedAdminToken('')
+      showNotice({ kind: 'success', text: '同步密鑰已更新（舊密鑰已失效）' })
+    } catch (err) {
+      showNotice({ kind: 'error', text: err instanceof Error ? err.message : '同步密鑰更新失敗' })
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -1605,23 +1913,16 @@ const isForeignToForeignTransfer = (
   }
 
   const handleUpdateInvoiceKey = async () => {
-    // 欄位裡打了但還沒按存檔的 URL／密鑰一併採用並存檔，避免誤報缺 URL
     const url = invoiceScriptUrlInput.trim() || configRef.current.invoiceScriptUrl?.trim()
-    const token = invoiceTokenInput.trim() || configRef.current.invoiceTriggerToken?.trim()
+    const adminToken = adminTokenInput.trim()
     const key = invoiceKeyInput.trim()
     if (!url) {
       showNotice({ kind: 'error', text: '尚未設定 Web App URL，請先在上方欄位輸入並存檔' })
       return
     }
-    if (!token) {
-      showNotice({ kind: 'error', text: '尚未輸入觸發密鑰，請先在上方欄位輸入並存檔' })
+    if (!adminToken && !generatedAdminToken) {
+      showNotice({ kind: 'error', text: '換發票金鑰需輸入管理密鑰' })
       return
-    }
-    if (url !== configRef.current.invoiceScriptUrl || token !== configRef.current.invoiceTriggerToken) {
-      updateConfig({ invoiceScriptUrl: url, invoiceTriggerToken: token })
-      setInvoiceScriptUrlInput('')
-      setInvoiceTokenInput('')
-      void writeAppConfigToSheet({ invoiceScriptUrl: url })
     }
     if (!key.startsWith('inv_')) {
       showNotice({ kind: 'error', text: '金鑰格式不正確（應為 inv_ 開頭）' })
@@ -1629,18 +1930,20 @@ const isForeignToForeignTransfer = (
     }
     setBusy(true)
     try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ token, action: 'setKey', key }),
-        redirect: 'follow',
-      })
-      const data = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null
-      if (!data?.ok) throw new Error(data?.error || 'Apps Script 無回應')
+      if (generatedAdminToken) {
+        await postToScript({
+          token: configRef.current.invoiceTriggerToken,
+          action: 'setAdminToken',
+          newToken: generatedAdminToken,
+        })
+      }
+      await postToScript({ adminToken: adminToken || generatedAdminToken, action: 'setKey', key })
       const keySetAt = formatTaipeiDateTime(new Date())
       updateConfig({ invoiceKeySetAt: keySetAt })
       void writeAppConfigToSheet({ invoiceKeySetAt: keySetAt }, true)
       setInvoiceKeyInput('')
+      setAdminTokenInput('')
+      setGeneratedAdminToken('')
       showNotice({ kind: 'success', text: '發票金鑰已更新至 Apps Script' })
     } catch (err) {
       showNotice({ kind: 'error', text: err instanceof Error ? err.message : '金鑰更新失敗' })
@@ -1675,7 +1978,7 @@ const isForeignToForeignTransfer = (
 
   const handleSaveRecurringRule = async (e: React.FormEvent) => {
     e.preventDefault()
-    const parsedAmount = Number(recAmount)
+    const parsedAmount = round2(Number(recAmount))
     if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
       showNotice({ kind: 'error', text: '請輸入大於 0 的固定金額' })
       return
@@ -1709,9 +2012,26 @@ const isForeignToForeignTransfer = (
         return
       }
     }
+    if (
+      !validateVirtualPair(sourceAccId, recVirtualAccountId) ||
+      (recTxType === 'transfer' && !validateVirtualPair(recToAccountId, recToVirtualAccountId))
+    ) {
+      showNotice({ kind: 'error', text: '虛擬帳戶正負項與實體帳戶不符，請重新選擇' })
+      return
+    }
+    let parsedRecFee = 0
+    if (recTxType === 'transfer' && recFeeInput.trim()) {
+      parsedRecFee = round2(Number(recFeeInput))
+      if (!Number.isFinite(parsedRecFee) || parsedRecFee < 0) {
+        showNotice({ kind: 'error', text: '手續費必須為大於或等於 0 的數字' })
+        return
+      }
+    }
     let parsedRecRate = 1
     if (recTxType === 'transfer') {
-      parsedRecRate = Number(recExchangeRate)
+      parsedRecRate = isSameCurrencyTransfer(sourceAccId, recToAccountId)
+        ? 1
+        : Number(recExchangeRate)
       if (!Number.isFinite(parsedRecRate) || parsedRecRate <= 0) {
         showNotice({ kind: 'error', text: '匯率必須為大於 0 的數字' })
         return
@@ -1746,6 +2066,7 @@ const isForeignToForeignTransfer = (
                 dayOfMonth: parsedDay,
                 note: recNote.trim(),
                 exchangeRate: recTxType === 'transfer' ? parsedRecRate : undefined,
+                fee: recTxType === 'transfer' && parsedRecFee > 0 ? parsedRecFee : undefined,
               }
             : r,
         )
@@ -1765,10 +2086,12 @@ const isForeignToForeignTransfer = (
             lastPostedMonth: '',
             isActive: true,
             exchangeRate: recTxType === 'transfer' ? parsedRecRate : undefined,
+            fee: recTxType === 'transfer' && parsedRecFee > 0 ? parsedRecFee : undefined,
           },
         ]
 
     updateRecurringRules(nextRules)
+    markMasterDirty('recurring', true)
     setEditingRecurringId(null)
     setRecAmount('')
     setRecDayOfMonth('')
@@ -1814,6 +2137,16 @@ const isForeignToForeignTransfer = (
   }
 
   const handleTriggerRecurringRule = async (rule: RecurringRule) => {
+    if (triggerInFlightRef.current.has(rule.id)) return
+    triggerInFlightRef.current.add(rule.id)
+    try {
+      await handleTriggerRecurringRuleInner(rule)
+    } finally {
+      triggerInFlightRef.current.delete(rule.id)
+    }
+  }
+
+  const handleTriggerRecurringRuleInner = async (rule: RecurringRule) => {
     if (rule.amount <= 0 || !rule.accountId) {
       showNotice({ kind: 'error', text: '此規則金額或帳戶無效，請先編輯修正' })
       return
@@ -1854,9 +2187,30 @@ const isForeignToForeignTransfer = (
       exchangeRate: rule.txType === 'transfer' ? ruleRate : undefined,
       toAmount:
         rule.txType === 'transfer' ? Math.round(rule.amount * ruleRate * 100) / 100 : undefined,
+      syncState: 'pendingCreate',
+    }
+    const createdItems: Transaction[] = [newTx]
+    if (rule.txType === 'transfer' && rule.fee && rule.fee > 0) {
+      createdItems.push({
+        id: generateTransactionId(todayStr, 'FEE'),
+        date: todayStr,
+        type: 'expense',
+        category: '手續費',
+        amount: round2(rule.fee),
+        accountId: rule.accountId,
+        virtualAccountId: rule.virtualAccountId || '',
+        toAccountId: '',
+        toVirtualAccountId: '',
+        note: `轉帳至 ${accounts.find((a) => a.id === rule.toAccountId)?.name || rule.toAccountId} 手續費`,
+        createdAt: nowIso,
+        relatedId: newTx.id,
+        synced: false,
+        syncState: 'pendingCreate',
+        currency: accounts.find((a) => a.id === rule.accountId)?.currency || 'TWD',
+      })
     }
 
-    let nextTxs = [newTx, ...transactions]
+    let nextTxs = [...createdItems, ...transactions]
     const nextRules = recurringRules.map((r) =>
       r.id === rule.id ? { ...r, lastPostedMonth: currentMonth } : r,
     )
@@ -1872,9 +2226,12 @@ const isForeignToForeignTransfer = (
             activeSession.accessToken,
             config.spreadsheetId.trim(),
             config.sheetName.trim() || 'Transactions',
-            [newTx],
+            createdItems,
           )
-          nextTxs = nextTxs.map((t) => (t.id === newTx.id ? { ...t, synced: true } : t))
+          const createdIds = new Set(createdItems.map((t) => t.id))
+          nextTxs = nextTxs.map((t) =>
+            createdIds.has(t.id) ? { ...t, synced: true, syncState: 'synced' as const } : t,
+          )
           updateTransactions(nextTxs)
           await syncRecurringToSheet(
             activeSession.accessToken,
@@ -1941,6 +2298,7 @@ const isForeignToForeignTransfer = (
       String(rule.exchangeRate && rule.exchangeRate > 0 ? rule.exchangeRate : 1),
     )
     setRecDayOfMonth(rule.dayOfMonth ? String(rule.dayOfMonth) : '')
+    setRecFeeInput(rule.fee && rule.fee > 0 ? String(rule.fee) : '')
     setRecNote(rule.note || '')
     setShowAddRecurringForm(true)
   }
@@ -1971,11 +2329,16 @@ const isForeignToForeignTransfer = (
     showNotice({ kind: 'info', text: '已刪除固定收支規則' })
   }
 
-  // 刪除交易明細（連同關聯的手續費紀錄），同步刪除試算表列
+  // 刪除交易：手續費鎖定不可直接刪（經主轉帳編輯改 0 或刪整筆）；孤兒手續費可刪
   const handleDeleteTransaction = (tx: Transaction) => {
-    const related = transactions.filter(
-      (t) => t.id !== tx.id && (t.relatedId === tx.id || (tx.relatedId && t.id === tx.relatedId)),
-    )
+    const all = transactionsRef.current
+    if (isFeeTx(tx, all)) {
+      showNotice({ kind: 'info', text: '手續費紀錄已鎖定，請從主轉帳紀錄編輯（改 0 刪除手續費）' })
+      const main = all.find((t) => t.id === tx.relatedId)
+      if (main) openEditTransactionModal(main)
+      return
+    }
+    const related = all.filter((t) => t.id !== tx.id && t.relatedId === tx.id && t.category === '手續費')
     const idsToDelete = [tx.id, ...related.map((t) => t.id)]
     askConfirm(
       '刪除這筆交易？',
@@ -1984,31 +2347,19 @@ const isForeignToForeignTransfer = (
       }。刪除後無法復原，確定要刪除嗎？`,
       '確定刪除',
       async () => {
-        const nextList = transactions.filter((t) => !idsToDelete.includes(t.id))
+        const nextList = all.map((t) =>
+          idsToDelete.includes(t.id)
+            ? { ...t, synced: false, syncState: 'pendingDelete' as const }
+            : t,
+        )
         updateTransactions(nextList)
         setEditingTx(null)
-        if (config.spreadsheetId.trim()) {
-          const activeSession = await ensureGoogleAuthSession()
-          if (activeSession) {
-            try {
-              await deleteTransactionsFromSheet(
-                activeSession.accessToken,
-                config.spreadsheetId.trim(),
-                config.sheetName.trim() || 'Transactions',
-                idsToDelete,
-              )
-              showNotice({ kind: 'success', text: '已刪除交易明細，並同步至 Google Sheet' })
-              return
-            } catch (err) {
-              showNotice({
-                kind: 'error',
-                text: err instanceof Error ? err.message : '刪除同步失敗，已先刪除本機紀錄',
-              })
-              return
-            }
-          }
+        if (configRef.current.spreadsheetId.trim()) {
+          await syncPendingToGoogle(nextList)
+        } else {
+          updateTransactions(nextList.filter((t) => !idsToDelete.includes(t.id)))
+          showNotice({ kind: 'info', text: '已刪除本機交易明細' })
         }
-        showNotice({ kind: 'info', text: '已刪除本機交易明細' })
       },
     )
   }
@@ -2040,7 +2391,7 @@ const isForeignToForeignTransfer = (
 
   const handleAddTransaction = async (e: React.FormEvent) => {
     e.preventDefault()
-    const parsedAmount = Number(amountInput)
+    const parsedAmount = round2(Number(amountInput))
     if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
       showNotice({ kind: 'error', text: '請輸入大於 0 的金額' })
       return
@@ -2065,19 +2416,28 @@ const isForeignToForeignTransfer = (
         return
       }
       if (feeInput.trim()) {
-        parsedFee = Number(feeInput)
+        parsedFee = round2(Number(feeInput))
         if (!Number.isFinite(parsedFee) || parsedFee < 0) {
           showNotice({ kind: 'error', text: '手續費必須為大於或等於 0 的數字' })
           return
         }
       }
-      parsedRate = Number(exchangeRateInput)
+      parsedRate = isSameCurrencyTransfer(sourceAccountId, toAccountId)
+        ? 1
+        : Number(exchangeRateInput)
       if (!Number.isFinite(parsedRate) || parsedRate <= 0) {
         showNotice({ kind: 'error', text: '匯率必須為大於 0 的數字（預設 1）' })
         return
       }
     }
 
+    if (
+      !validateVirtualPair(sourceAccountId, virtualAccountId) ||
+      (txType === 'transfer' && !validateVirtualPair(toAccountId, toVirtualAccountId))
+    ) {
+      showNotice({ kind: 'error', text: '虛擬帳戶正負項與實體帳戶不符，請重新選擇' })
+      return
+    }
     const selectedCategory =
       txType === 'transfer'
         ? '轉帳'
@@ -2112,6 +2472,7 @@ const isForeignToForeignTransfer = (
       createdAt: nowIso,
       relatedId: '',
       synced: false,
+      syncState: 'pendingCreate',
       currency: sourceCurrency,
       toCurrency: txType === 'transfer' ? toAccount?.currency || '' : '',
       exchangeRate: txType === 'transfer' ? parsedRate : undefined,
@@ -2139,6 +2500,7 @@ const isForeignToForeignTransfer = (
         createdAt: nowIso,
         relatedId: mainTxId,
         synced: false,
+        syncState: 'pendingCreate',
         currency: sourceCurrency,
       })
     }
@@ -2168,13 +2530,21 @@ const isForeignToForeignTransfer = (
     setAmountInput(String(tx.amount))
     if (tx.type !== 'transfer') setCategory(tx.category)
     setAccountId(tx.accountId)
-    setVirtualAccountId(tx.virtualAccountId || '')
+    setVirtualAccountId(clearMismatchedVirtual(tx.accountId, tx.virtualAccountId || ''))
     if (tx.type === 'transfer') {
       setToAccountId(tx.toAccountId || '')
-      setToVirtualAccountId(tx.toVirtualAccountId || '')
-      setExchangeRateInput(String(tx.exchangeRate && tx.exchangeRate > 0 ? tx.exchangeRate : 1))
+      setToVirtualAccountId(clearMismatchedVirtual(tx.toAccountId || '', tx.toVirtualAccountId || ''))
+      setExchangeRateInput(
+        isSameCurrencyTransfer(tx.accountId, tx.toAccountId || '')
+          ? '1'
+          : String(tx.exchangeRate && tx.exchangeRate > 0 ? tx.exchangeRate : 1),
+      )
+      const feeTx = transactionsRef.current.find(
+        (t) => t.relatedId === tx.id && t.category === '手續費',
+      )
+      setFeeInput(feeTx ? String(feeTx.amount) : '')
     }
-    setFeeInput('')
+    if (tx.type !== 'transfer') setFeeInput('')
     setNote(tx.note || '')
     setDate(getTodayDateString())
     setShowAddTxModal(true)
@@ -2182,6 +2552,7 @@ const isForeignToForeignTransfer = (
   }
 
   const pushAccountsIfConnected = async (nextAccounts: Account[], successText: string) => {
+    markMasterDirty('accounts', true)
     if (!config.spreadsheetId.trim()) {
       showNotice({ kind: 'info', text: `${successText}（尚未連線 Google，已先存於本機）` })
       return
@@ -2199,6 +2570,7 @@ const isForeignToForeignTransfer = (
         config.accountsSheetName.trim() || 'Accounts',
         nextAccounts,
       )
+      markMasterDirty('accounts', false)
       showNotice({ kind: 'success', text: `${successText}，已同步至 Google Sheet` })
     } catch (err) {
       showNotice({
@@ -2230,7 +2602,11 @@ const isForeignToForeignTransfer = (
       })
       return
     }
-    const parsedInitial = Number(accInitialBalance)
+    if (accKind === 'physical' && accInitialBalance.trim() === '') {
+      showNotice({ kind: 'error', text: '起始金額不能空白（沒有起始金額請填 0）' })
+      return
+    }
+    const parsedInitial = round2(Number(accInitialBalance))
     const newAcc: Account = {
       id: generateAccountId(),
       name: trimmedName,
@@ -2256,6 +2632,17 @@ const isForeignToForeignTransfer = (
   }
 
   const openEditTransactionModal = (tx: Transaction) => {
+    if (isFeeTx(tx, transactionsRef.current)) {
+      const main = transactionsRef.current.find((t) => t.id === tx.relatedId)
+      if (main) {
+        openEditTransactionModal(main)
+        return
+      }
+    }
+    const feeTx = transactionsRef.current.find(
+      (t) => t.relatedId === tx.id && t.category === '手續費' && t.syncState !== 'pendingDelete',
+    )
+    setEditTxFee(feeTx ? String(feeTx.amount) : '')
     setEditingTx(tx)
     setEditTxDate(tx.date)
     setEditTxAmount(String(tx.amount))
@@ -2271,7 +2658,7 @@ const isForeignToForeignTransfer = (
   const handleSaveEditedTransaction = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!editingTx) return
-    const parsedAmount = Number(editTxAmount)
+    const parsedAmount = round2(Number(editTxAmount))
     if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
       showNotice({ kind: 'error', text: '請輸入大於 0 的金額' })
       return
@@ -2290,7 +2677,9 @@ const isForeignToForeignTransfer = (
         showNotice({ kind: 'error', text: '外幣帳戶之間不得直接互轉，請先轉回台幣帳戶再轉入其他幣別' })
         return
       }
-      parsedEditRate = Number(editTxExchangeRate)
+      parsedEditRate = isSameCurrencyTransfer(editTxAccountId, editTxToAccountId)
+        ? 1
+        : Number(editTxExchangeRate)
       if (!Number.isFinite(parsedEditRate) || parsedEditRate <= 0) {
         showNotice({ kind: 'error', text: '匯率必須為大於 0 的數字（預設 1）' })
         return
@@ -2307,6 +2696,22 @@ const isForeignToForeignTransfer = (
       }
     }
 
+    if (
+      !validateVirtualPair(editTxAccountId, editTxVirtualAccountId) ||
+      (editingTx.type === 'transfer' &&
+        !validateVirtualPair(editTxToAccountId, editTxToVirtualAccountId))
+    ) {
+      showNotice({ kind: 'error', text: '虛擬帳戶正負項與實體帳戶不符，請重新選擇' })
+      return
+    }
+    let parsedEditFee = 0
+    if (editingTx.type === 'transfer' && editTxFee.trim()) {
+      parsedEditFee = round2(Number(editTxFee))
+      if (!Number.isFinite(parsedEditFee) || parsedEditFee < 0) {
+        showNotice({ kind: 'error', text: '手續費必須為大於或等於 0 的數字（0 = 刪除手續費）' })
+        return
+      }
+    }
     const editSourceAcc = accounts.find((a) => a.id === editTxAccountId)
     const editToAcc =
       editingTx.type === 'transfer'
@@ -2371,6 +2776,7 @@ const isForeignToForeignTransfer = (
             createdAt: formatTaipeiDateTime(new Date()),
             synced: false,
           }
+          // 冪等：append 內含 ID 去重；狀態翻轉失敗要明確報錯不假成功
           await appendTransactionsToSheet(
             activeSession.accessToken,
             config.spreadsheetId.trim(),
@@ -2387,13 +2793,19 @@ const isForeignToForeignTransfer = (
             posted: true,
             postedTxId: postedTx.id,
           }
-          await updateCloudInvoiceInSheet(
+          const flipped = await updateCloudInvoiceInSheet(
             activeSession.accessToken,
             config.spreadsheetId.trim(),
             config.cloudInvoicesSheetName?.trim() || 'CloudInvoices',
             nextInv,
           )
-          updateTransactions([{ ...postedTx, synced: true }, ...transactions])
+          if (!flipped) {
+            throw new Error('交易已入帳，但發票狀態更新失敗，請重新同步確認')
+          }
+          updateTransactions([
+            { ...postedTx, synced: true, syncState: 'synced' as const },
+            ...transactionsRef.current,
+          ])
           updateCloudInvoices(cloudInvoices.map((i) => (i.invoiceNumber === invoiceNumber ? nextInv : i)))
           setEditingTx(null)
           showNotice({ kind: 'success', text: '雲端發票已入帳至交易表' })
@@ -2406,49 +2818,77 @@ const isForeignToForeignTransfer = (
       return
     }
 
-    if (!updatedTx.synced || !config.spreadsheetId.trim()) {
-      const nextList = transactions.map((t) => (t.id === updatedTx.id ? updatedTx : t))
-      updateTransactions(nextList)
-      setEditingTx(null)
+    // 手續費連動：改金額更新、改 0 刪除、原本沒有填了新增；日期/帳戶/虛擬跟主轉帳
+    const buildNextList = (): Transaction[] => {
+      const baseState =
+        updatedTx.syncState ?? (updatedTx.synced ? 'synced' : 'pendingCreate')
+      const nextMain: Transaction = {
+        ...updatedTx,
+        synced: false,
+        syncState: baseState === 'pendingCreate' ? 'pendingCreate' : 'pendingUpdate',
+      }
+      let list = transactionsRef.current.map((t) => (t.id === nextMain.id ? nextMain : t))
+      if (editingTx.type === 'transfer') {
+        const existingFee = list.find(
+          (t) => t.relatedId === editingTx.id && t.category === '手續費' && t.syncState !== 'pendingDelete',
+        )
+        if (parsedEditFee > 0 && existingFee) {
+          list = list.map((t) =>
+            t.id === existingFee.id
+              ? {
+                  ...t,
+                  date: nextMain.date,
+                  amount: parsedEditFee,
+                  accountId: nextMain.accountId,
+                  virtualAccountId: nextMain.virtualAccountId,
+                  currency: nextMain.currency,
+                  synced: false,
+                  syncState:
+                    (t.syncState ?? (t.synced ? 'synced' : 'pendingCreate')) === 'pendingCreate'
+                      ? ('pendingCreate' as const)
+                      : ('pendingUpdate' as const),
+                }
+              : t,
+          )
+        } else if (parsedEditFee > 0 && !existingFee) {
+          list = [
+            {
+              id: generateTransactionId(nextMain.date, 'FEE'),
+              date: nextMain.date,
+              type: 'expense' as const,
+              category: '手續費',
+              amount: parsedEditFee,
+              accountId: nextMain.accountId,
+              virtualAccountId: nextMain.virtualAccountId,
+              toAccountId: '',
+              toVirtualAccountId: '',
+              note: `轉帳至 ${accountsById.get(nextMain.toAccountId || '')?.name || nextMain.toAccountId} 手續費`,
+              createdAt: formatTaipeiDateTime(new Date()),
+              relatedId: nextMain.id,
+              synced: false,
+              syncState: 'pendingCreate' as const,
+              currency: nextMain.currency,
+            },
+            ...list,
+          ]
+        } else if (parsedEditFee === 0 && existingFee) {
+          list = list.map((t) =>
+            t.id === existingFee.id
+              ? { ...t, synced: false, syncState: 'pendingDelete' as const }
+              : t,
+          )
+        }
+      }
+      return list
+    }
+
+    const nextList = buildNextList()
+    updateTransactions(nextList)
+    setEditingTx(null)
+    if (configRef.current.spreadsheetId.trim()) {
+      await syncPendingToGoogle(nextList)
+    } else {
       showNotice({ kind: 'success', text: '已更新本機交易紀錄' })
-      return
-    }
-
-    const activeSession = await ensureGoogleAuthSession()
-    if (!activeSession) {
-      const localUnsynced = { ...updatedTx, synced: false }
-      const nextList = transactions.map((t) => (t.id === localUnsynced.id ? localUnsynced : t))
-      updateTransactions(nextList)
-      setEditingTx(null)
-      showNotice({ kind: 'info', text: 'Google 授權已過期，已先更新本機紀錄' })
-      return
-    }
-
-    setBusy(true)
-    try {
-      const updatedRemote = await updateTransactionInSheet(
-        activeSession.accessToken,
-        config.spreadsheetId.trim(),
-        config.sheetName.trim() || 'Transactions',
-        updatedTx,
-      )
-      const finalTx = updatedRemote ? { ...updatedTx, synced: true } : { ...updatedTx, synced: false }
-      const nextList = transactions.map((t) => (t.id === finalTx.id ? finalTx : t))
-      updateTransactions(nextList)
-      setEditingTx(null)
-      showNotice({
-        kind: updatedRemote ? 'success' : 'info',
-        text: updatedRemote
-          ? '已更新交易紀錄並同步至 Google Sheet'
-          : '試算表中找不到原紀錄，已更新於本機',
-      })
-    } catch (err) {
-      showNotice({
-        kind: 'error',
-        text: err instanceof Error ? err.message : '更新試算表失敗',
-      })
-    } finally {
-      setBusy(false)
     }
   }
 
@@ -2594,8 +3034,12 @@ const isForeignToForeignTransfer = (
       showNotice({ kind: 'error', text: '帳戶名稱不能為空' })
       return
     }
+    if (target.kind === 'physical' && editingAccInitial.trim() === '') {
+      showNotice({ kind: 'error', text: '起始金額不能空白（沒有起始金額請填 0）' })
+      return
+    }
     const nextInitial =
-      target.kind === 'physical' ? Number(editingAccInitial) : target.initialBalance
+      target.kind === 'physical' ? round2(Number(editingAccInitial)) : target.initialBalance
     if (target.kind === 'physical' && !Number.isFinite(nextInitial)) {
       showNotice({ kind: 'error', text: '起始金額必須是數字' })
       return
@@ -2636,6 +3080,7 @@ const isForeignToForeignTransfer = (
   }
 
   const pushCategoriesIfConnected = async (nextCategories: CategoryItem[], successText: string) => {
+    markMasterDirty('categories', true)
     if (!config.spreadsheetId.trim()) {
       showNotice({ kind: 'info', text: `${successText}（尚未連線 Google，已先存於本機）` })
       return
@@ -2653,6 +3098,7 @@ const isForeignToForeignTransfer = (
         config.categoriesSheetName.trim() || 'Categories',
         nextCategories,
       )
+      markMasterDirty('categories', false)
       showNotice({ kind: 'success', text: `${successText}，已同步至 Google Sheet` })
     } catch (err) {
       showNotice({
@@ -2833,8 +3279,8 @@ const isForeignToForeignTransfer = (
         <span className={`status-pill ${isAuthValid && isSheetConfigured ? 'connected' : 'disconnected'}`}>
           {isAuthValid && isSheetConfigured
             ? 'Google 已連線'
-            : pendingTransactions.length > 0
-              ? `待同步 ${pendingTransactions.length} 筆`
+            : totalPendingCount > 0
+              ? `待同步 ${totalPendingCount} 項`
               : '未連線 Google'}
         </span>
       </header>
@@ -4040,12 +4486,12 @@ const isForeignToForeignTransfer = (
             </div>
             <div style={{ textAlign: 'right', fontSize: '0.85rem', color: '#94a3b8', margin: '0 0 0.5px', lineHeight: 1.2 }}>
               小計:{' '}
-              {formatMoney(
-                selectedAccountDetails.periodNet,
-                selectedAccountDetails.account.kind === 'virtual'
-                  ? 'TWD'
-                  : selectedAccountDetails.account.currency,
-              )}
+              {selectedAccountDetails.periodNetByCurrency.size === 0
+                ? formatMoney(0, selectedAccountDetails.account.currency || 'TWD')
+                : Array.from(selectedAccountDetails.periodNetByCurrency.entries())
+                    .sort(([a], [b]) => (a === 'TWD' ? -1 : b === 'TWD' ? 1 : a.localeCompare(b)))
+                    .map(([cur, net]) => `${cur} ${formatMoney(net, cur)}`)
+                    .join(' · ')}
             </div>
             <div className="detail-tx-scroll">
               {selectedAccountDetails.items.length === 0 ? (
@@ -4433,7 +4879,7 @@ const isForeignToForeignTransfer = (
             <div className="row-2">
               <div className="field">
                 <label htmlFor="edit-tx-account">{editingTx.type === 'transfer' ? '轉出實體帳戶' : '實體帳戶'}</label>
-                <select id="edit-tx-account" className="select" value={editTxAccountId} onChange={(e) => setEditTxAccountId(e.target.value)}>
+                <select id="edit-tx-account" className="select" value={editTxAccountId} onChange={(e) => { setEditTxAccountId(e.target.value); setEditTxVirtualAccountId(clearMismatchedVirtual(e.target.value, editTxVirtualAccountId)) }}>
                   {physicalAccounts.map((acc) => (<option key={acc.id} value={acc.id}>{acc.name}</option>))}
                 </select>
               </div>
@@ -4449,7 +4895,7 @@ const isForeignToForeignTransfer = (
               <div className="row-2">
                 <div className="field">
                   <label htmlFor="edit-tx-to-account">轉入實體帳戶</label>
-                  <select id="edit-tx-to-account" className="select" value={editTxToAccountId} onChange={(e) => setEditTxToAccountId(e.target.value)}>
+                  <select id="edit-tx-to-account" className="select" value={editTxToAccountId} onChange={(e) => { setEditTxToAccountId(e.target.value); setEditTxToVirtualAccountId(clearMismatchedVirtual(e.target.value, editTxToVirtualAccountId)) }}>
                     {physicalAccounts.map((acc) => (<option key={acc.id} value={acc.id}>{acc.name}</option>))}
                   </select>
                 </div>
@@ -4481,8 +4927,25 @@ const isForeignToForeignTransfer = (
                   inputMode="decimal"
                   min="0"
                   step="any"
-                  value={editTxExchangeRate}
+                  disabled={isSameCurrencyTransfer(editTxAccountId, editTxToAccountId)}
+                  value={isSameCurrencyTransfer(editTxAccountId, editTxToAccountId) ? '1' : editTxExchangeRate}
                   onChange={(e) => setEditTxExchangeRate(e.target.value)}
+                />
+              </div>
+            )}
+            {editingTx.type === 'transfer' && (
+              <div className="field">
+                <label htmlFor="edit-tx-fee">手續費（0 = 刪除手續費紀錄）</label>
+                <input
+                  id="edit-tx-fee"
+                  className="input"
+                  type="number"
+                  inputMode="decimal"
+                  min="0"
+                  step="any"
+                  placeholder="0"
+                  value={editTxFee}
+                  onChange={(e) => setEditTxFee(e.target.value)}
                 />
               </div>
             )}
@@ -4736,7 +5199,8 @@ const isForeignToForeignTransfer = (
                   min="0"
                   step="any"
                   placeholder="1"
-                  value={exchangeRateInput}
+                  disabled={isSameCurrencyTransfer(accountId, toAccountId)}
+                  value={isSameCurrencyTransfer(accountId, toAccountId) ? '1' : exchangeRateInput}
                   onChange={(e) => setExchangeRateInput(e.target.value)}
                 />
               </div>
@@ -4935,12 +5399,14 @@ const isForeignToForeignTransfer = (
                         onClick={() => {
                           if (pickerMode === 'toAccount') {
                             setToAccountId(acc.id)
+                            setToVirtualAccountId(clearMismatchedVirtual(acc.id, toVirtualAccountId))
                           } else if (pickerMode === 'virtualAccount') {
                             setVirtualAccountId(acc.id)
                           } else if (pickerMode === 'toVirtualAccount') {
                             setToVirtualAccountId(acc.id)
                           } else {
                             setAccountId(acc.id)
+                            setVirtualAccountId(clearMismatchedVirtual(acc.id, virtualAccountId))
                           }
                           setPickerMode(null)
                         }}
@@ -5033,6 +5499,31 @@ const isForeignToForeignTransfer = (
                   <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
                 </svg>
               </button>
+            </div>
+          </section>
+
+          <section className="card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+              <div>
+                <h2 className="card-title" style={{ marginBottom: '4px' }}>待同步項目</h2>
+                <p className="helper" style={{ marginBottom: 0 }}>
+                  {totalPendingCount === 0
+                    ? '全部已同步'
+                    : `交易 ${pendingTransactions.length} 筆` +
+                      (pendingMasterCount > 0 ? `、主檔 ${pendingMasterCount} 類` : '') +
+                      ' 待同步'}
+                </p>
+              </div>
+              {totalPendingCount > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={busy}
+                  onClick={() => void syncPendingToGoogle()}
+                >
+                  立即同步
+                </button>
+              )}
             </div>
           </section>
 
@@ -5319,7 +5810,7 @@ const isForeignToForeignTransfer = (
             </div>
           </div>
           <div className="field">
-            <label htmlFor="invoice-trigger-token">觸發密鑰</label>
+            <label htmlFor="invoice-trigger-token">同步密鑰（只能觸發同步）</label>
             <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
               <input
                 id="invoice-trigger-token"
@@ -5341,6 +5832,51 @@ const isForeignToForeignTransfer = (
                 <SaveIcon />
               </button>
             </div>
+          </div>
+          <div className="field" style={{ marginTop: '12px' }}>
+            <label htmlFor="admin-token">管理密鑰（換金鑰/換同步密鑰用，不存裝置）</label>
+            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+              <input
+                id="admin-token"
+                className="input"
+                style={{ flex: 1, minWidth: 0 }}
+                type="password"
+                autoComplete="off"
+                placeholder="輸入管理密鑰（首次啟用請按產生並保管）"
+                value={adminTokenInput}
+                onChange={(e) => setAdminTokenInput(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                disabled={busy}
+                onClick={() => {
+                  const generated = generateSecret()
+                  setGeneratedAdminToken(generated)
+                  void navigator.clipboard?.writeText(generated).catch(() => {})
+                  showNotice({
+                    kind: 'info',
+                    text: '已產生管理密鑰並複製到剪貼簿，請存入密碼管理器保管；接著換金鑰或換同步密鑰時會自動啟用',
+                  })
+                }}
+              >
+                產生
+              </button>
+            </div>
+            {generatedAdminToken && (
+              <p className="helper" style={{ wordBreak: 'break-all' }}>
+                新管理密鑰（請保管，離開此頁後不再顯示）：{generatedAdminToken}
+              </p>
+            )}
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              style={{ marginTop: '6px' }}
+              disabled={busy}
+              onClick={() => void handleRotateSyncToken()}
+            >
+              產生新同步密鑰（舊密鑰失效）
+            </button>
           </div>
           <div className="field" style={{ marginTop: '12px' }}>
             <label htmlFor="invoice-key">發票金鑰</label>
@@ -5551,7 +6087,7 @@ const isForeignToForeignTransfer = (
                 <div className="row-2">
                   <div className="field">
                     <label htmlFor="rec-account">{recTxType === 'transfer' ? '轉出實體帳戶' : '實體帳戶'}</label>
-                    <select id="rec-account" className="select" value={recAccountId} onChange={(e) => setRecAccountId(e.target.value)}>
+                    <select id="rec-account" className="select" value={recAccountId} onChange={(e) => { setRecAccountId(e.target.value); setRecVirtualAccountId(clearMismatchedVirtual(e.target.value, recVirtualAccountId)) }}>
                       {physicalAccounts.map((acc) => (<option key={acc.id} value={acc.id}>{acc.name}</option>))}
                     </select>
                   </div>
@@ -5567,7 +6103,7 @@ const isForeignToForeignTransfer = (
                   <div className="row-2">
                     <div className="field">
                       <label htmlFor="rec-to-account">轉入實體帳戶</label>
-                      <select id="rec-to-account" className="select" value={recToAccountId} onChange={(e) => setRecToAccountId(e.target.value)}>
+                      <select id="rec-to-account" className="select" value={recToAccountId} onChange={(e) => { setRecToAccountId(e.target.value); setRecToVirtualAccountId(clearMismatchedVirtual(e.target.value, recToVirtualAccountId)) }}>
                         {physicalAccounts.map((acc) => (<option key={acc.id} value={acc.id}>{acc.name}</option>))}
                       </select>
                     </div>
@@ -5599,12 +6135,29 @@ const isForeignToForeignTransfer = (
                       inputMode="decimal"
                       min="0"
                       step="any"
-                      value={recExchangeRate}
+                      disabled={isSameCurrencyTransfer(recAccountId, recToAccountId)}
+                      value={isSameCurrencyTransfer(recAccountId, recToAccountId) ? '1' : recExchangeRate}
                       onChange={(e) => setRecExchangeRate(e.target.value)}
                     />
                   </div>
                 )}
 
+                {recTxType === 'transfer' && (
+                  <div className="field">
+                    <label htmlFor="rec-fee">手續費（選填）</label>
+                    <input
+                      id="rec-fee"
+                      className="input"
+                      type="number"
+                      inputMode="decimal"
+                      min="0"
+                      step="any"
+                      placeholder="0"
+                      value={recFeeInput}
+                      onChange={(e) => setRecFeeInput(e.target.value)}
+                    />
+                  </div>
+                )}
                 <div className="field">
                   <label htmlFor="rec-note">備註（選填）</label>
                   <textarea
@@ -5737,7 +6290,11 @@ const isForeignToForeignTransfer = (
             <p className="helper">
               {confirmAction === 'signOut'
                 ? '登出後將清除目前的 Google 授權工作階段，需重新登入才能同步資料至雲端試算表。'
-                : '將清除瀏覽器本機暫存的未同步紀錄、帳戶、分類、帳本連結設定與雲端發票同步設定（Google 雲端試算表內的資料不會被刪除）。'}
+                : `將清除瀏覽器本機暫存的紀錄、帳戶、分類、帳本連結、登入狀態與雲端發票同步密鑰設定（Google 雲端試算表內的資料不會被刪除）。${
+                    totalPendingCount > 0
+                      ? `目前尚有 ${totalPendingCount} 項待同步，清除後將遺失。`
+                      : ''
+                  }`}
             </p>
             <div className="row-2">
               <button

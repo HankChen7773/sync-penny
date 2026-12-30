@@ -39,6 +39,8 @@ export interface Transaction {
   createdAt: string
   relatedId?: string
   synced: boolean
+  /** 本機同步狀態（只存本機、不寫入試算表）：待新增/待更新/待刪除/已同步 */
+  syncState?: 'synced' | 'pendingCreate' | 'pendingUpdate' | 'pendingDelete'
   /** 交易幣別，記帳時依帳戶幣別自動帶入；舊紀錄可能為空字串 */
   currency: string
   /** 轉帳的轉入幣別（依轉入帳戶幣別帶入） */
@@ -82,6 +84,8 @@ export interface RecurringRule {
   isActive: boolean
   /** 轉帳規則的匯率（1 轉出幣別 = exchangeRate 轉入幣別），預設 1 */
   exchangeRate?: number
+  /** 轉帳規則的手續費（轉出幣別），入帳時另產生一筆手續費紀錄 */
+  fee?: number
 }
 
 export interface CloudInvoice {

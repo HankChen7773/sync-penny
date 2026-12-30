@@ -9,9 +9,9 @@ const SESSION_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 
 function createSessionId(): string {
   let result = ''
-  const bytes = new Uint8Array(4)
+  const bytes = new Uint8Array(8)
   crypto.getRandomValues(bytes)
-  for (let i = 0; i < 4; i += 1) {
+  for (let i = 0; i < 8; i += 1) {
     result += SESSION_CHARS[bytes[i] % SESSION_CHARS.length]
   }
   return result

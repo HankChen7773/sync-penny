@@ -3,11 +3,13 @@
  *
  * 設定步驟見同資料夾 README.md。金鑰放在「專案設定 → 指令碼屬性」：
  *   INVOICE_MCP_KEY  = 發票存摺 App 產生的 inv_ 開頭金鑰
- *   TRIGGER_TOKEN    = 自訂觸發密鑰（與 SyncPenny 設定頁填的一致）
+ *   TRIGGER_TOKEN    = 同步密鑰（只能觸發 sync，與 SyncPenny 設定頁填的一致）
+ *   ADMIN_TOKEN      = 管理密鑰（換金鑰/換同步密鑰用，不存裝置、使用者保管）
  *
  * 前端進入服務時 POST { token, action: 'sync' } 觸發：
- *   撈本年度全部期別發票 → 寫入 CloudInvoices 分頁（分類固定載具匯入）
- *   → 依發票號碼去重、保留既有入帳狀態 → 清理非本年度紀錄。
+ *   撈觸發日往前 100 天發票 → 寫入 CloudInvoices 分頁（分類固定載具匯入）
+ *   → 依發票號碼去重、保留既有入帳狀態
+ *   → 保留邏輯：本年度全留；前一/前前年度已入帳清除、未入帳保留；更早無條件清除。
  */
 
 var MCP_URL = 'https://mdata-mcp.invos.com.tw/invoice/mcp';
@@ -20,25 +22,73 @@ function doPost(e) {
   var body = {};
   try { body = JSON.parse(e.postData.contents); } catch (err) {}
   var props = PropertiesService.getScriptProperties();
-  if (!body.token || body.token !== props.getProperty('TRIGGER_TOKEN')) {
-    return jsonOut({ ok: false, error: 'unauthorized' });
+  var action = String(body.action || '');
+  // action 白名單：未知動作直接拒絕，不預設執行同步
+  if (['sync', 'setKey', 'setSyncToken', 'setAdminToken'].indexOf(action) === -1) {
+    return jsonOut({ ok: false, error: 'unknown action' });
+  }
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) {
+    return jsonOut({ ok: false, error: '同步進行中，請稍後再試' });
   }
   try {
-    if (body.action === 'setKey') {
-      if (!body.key || String(body.key).indexOf('inv_') !== 0) {
-        return jsonOut({ ok: false, error: '金鑰格式不正確（應為 inv_ 開頭）' });
+    if (action === 'sync') {
+      if (!checkToken(body.token, props.getProperty('TRIGGER_TOKEN'))) {
+        return jsonOut({ ok: false, error: 'unauthorized' });
       }
-      props.setProperty('INVOICE_MCP_KEY', String(body.key).trim());
-      return jsonOut({ ok: true, message: '金鑰已更新' });
+      var result = syncCloudInvoices();
+      return jsonOut({ ok: true, added: result.added, total: result.total, removed: result.removed });
     }
-    if (body.action === 'debug') {
-      return jsonOut({ ok: true, debug: debugSync() });
+    // 高權限動作一律要管理密鑰；ADMIN_TOKEN 未設定時（首次啟用）以舊同步密鑰授權設定
+    var adminToken = props.getProperty('ADMIN_TOKEN');
+    var authorized = adminToken
+      ? checkToken(body.adminToken, adminToken)
+      : action === 'setAdminToken' && checkToken(body.token, props.getProperty('TRIGGER_TOKEN'));
+    if (!authorized) {
+      return jsonOut({ ok: false, error: adminToken ? '管理密鑰不正確' : '尚未設定管理密鑰' });
     }
-    var result = syncCloudInvoices();
-    return jsonOut({ ok: true, added: result.added, total: result.total, removed: result.removed });
+    if (action === 'setAdminToken') {
+      if (!body.newToken || String(body.newToken).length < 24) {
+        return jsonOut({ ok: false, error: '管理密鑰長度不足' });
+      }
+      props.setProperty('ADMIN_TOKEN', String(body.newToken).trim());
+      return jsonOut({ ok: true, message: '管理密鑰已更新' });
+    }
+    if (action === 'setSyncToken') {
+      if (!body.newToken || String(body.newToken).length < 24) {
+        return jsonOut({ ok: false, error: '同步密鑰長度不足' });
+      }
+      props.setProperty('TRIGGER_TOKEN', String(body.newToken).trim());
+      return jsonOut({ ok: true, message: '同步密鑰已更新' });
+    }
+    // setKey
+    if (!body.key || String(body.key).indexOf('inv_') !== 0) {
+      return jsonOut({ ok: false, error: '金鑰格式不正確（應為 inv_ 開頭）' });
+    }
+    props.setProperty('INVOICE_MCP_KEY', String(body.key).trim());
+    return jsonOut({ ok: true, message: '金鑰已更新' });
   } catch (err) {
     return jsonOut({ ok: false, error: String(err && err.message ? err.message : err) });
+  } finally {
+    lock.releaseLock();
   }
+}
+
+/** 密鑰比對：失敗計數延遲，防短密鑰猜測 */
+function checkToken(provided, expected) {
+  if (!provided || !expected) return false;
+  if (String(provided) === String(expected)) return true;
+  var cache = CacheService.getScriptCache();
+  var fails = Number(cache.get('auth_fails') || 0) + 1;
+  cache.put('auth_fails', String(fails), 600);
+  Utilities.sleep(Math.min(5000, fails * 500));
+  return false;
+}
+
+/** 文字欄位防公式注入：= + - @ 開頭加前置單引號，Sheets 視為純文字 */
+function safeText(value) {
+  var text = String(value == null ? '' : value);
+  return /^[=+\-@]/.test(text) ? "'" + text : text;
 }
 
 function jsonOut(obj) {
@@ -48,28 +98,42 @@ function jsonOut(obj) {
 
 /** 手動執行測試用：在 Apps Script 編輯器選 syncCloudInvoices 按執行 */
 function syncCloudInvoices() {
+  var startMs = Date.now();
   var props = PropertiesService.getScriptProperties();
   var key = props.getProperty('INVOICE_MCP_KEY');
   if (!key) throw new Error('尚未設定 INVOICE_MCP_KEY（專案設定 → 指令碼屬性）');
 
   var now = new Date();
   var year = now.getFullYear();
-  var rocYear = year - 1911;
-  var currentPeriodMonth = Math.ceil((now.getMonth() + 1) / 2) * 2;
+  // 撈取區間：觸發日往前 100 天
+  var cutoff = new Date(now.getTime() - 100 * 24 * 60 * 60 * 1000);
+  var cutoffStr = Utilities.formatDate(cutoff, 'Asia/Taipei', 'yyyy-MM-dd');
+
+  // 涵蓋窗口的期別（雙月一期，期別碼 = 民國年 + 偶數月）
+  var periods = [];
+  var cursor = new Date(cutoff.getFullYear(), cutoff.getMonth(), 1);
+  while (cursor <= now) {
+    var periodMonth = Math.ceil((cursor.getMonth() + 1) / 2) * 2;
+    var period = String(cursor.getFullYear() - 1911) + ('0' + periodMonth).slice(-2);
+    if (periods.indexOf(period) === -1) periods.push(period);
+    cursor = new Date(cursor.getFullYear(), cursor.getMonth() + 2, 1);
+  }
 
   var session = mcpInitialize(key);
   var fetched = [];
-  for (var m = 2; m <= currentPeriodMonth; m += 2) {
-    var period = String(rocYear) + ('0' + m).slice(-2);
+  for (var p = 0; p < periods.length; p++) {
     var page = 1;
     var totalPages = 1;
     do {
-      var data = mcpCallTool(key, session, 'list_invoices', { period: period, page: page });
+      // 時間預算：超過 4.5 分鐘停止繼續撈，用已撈到的部分完成寫入
+      if (Date.now() - startMs > 270000) break;
+      var data = mcpCallTool(key, session, 'list_invoices', { period: periods[p], page: page });
       var invoices = extractInvoices(data);
       for (var i = 0; i < invoices.length; i++) {
-        fetched.push(normalizeInvoice(invoices[i], period));
+        var inv = normalizeInvoice(invoices[i], periods[p]);
+        if (inv.date && inv.date >= cutoffStr) fetched.push(inv);
       }
-      totalPages = extractTotalPages(data);
+      totalPages = Math.min(extractTotalPages(data), 50);
       page++;
     } while (page <= totalPages);
   }
@@ -79,40 +143,46 @@ function syncCloudInvoices() {
   var byNumber = {};
   existing.forEach(function (row) { byNumber[row[0]] = row; });
 
-  var fetchedAt = Utilities.formatDate(now, 'Asia/Taipei', "yyyy-MM-dd HH:mm:ss");
+  var fetchedAt = Utilities.formatDate(now, 'Asia/Taipei', 'yyyy-MM-dd HH:mm:ss');
   var added = 0;
   fetched.forEach(function (inv) {
     if (!inv.invoiceNumber) return;
     if (byNumber[inv.invoiceNumber]) {
-      // 已存在：保留入帳狀態/帳戶/備註，只更新抓取時間與中獎資訊
       var row = byNumber[inv.invoiceNumber];
       row[12] = inv.prizeStatus;
       row[13] = inv.prizeAmount;
-      if (row[14] !== '已入帳') row[18] = buildNote(inv);
+      if (row[14] !== '已入帳') row[18] = safeText(buildNote(inv));
       row[19] = fetchedAt;
     } else {
       byNumber[inv.invoiceNumber] = [
         inv.invoiceNumber, inv.date, inv.time, inv.period, CATEGORY_ID, CATEGORY_NAME,
-        inv.amount, inv.currency, inv.sellerTaxId, inv.sellerName, inv.sellerCategory,
-        inv.items, inv.prizeStatus, inv.prizeAmount, '未入帳', '', '', '',
-        buildNote(inv), fetchedAt,
+        inv.amount, inv.currency, safeText(inv.sellerTaxId), safeText(inv.sellerName),
+        safeText(inv.sellerCategory), safeText(inv.items), inv.prizeStatus, inv.prizeAmount,
+        '未入帳', '', '', '', safeText(buildNote(inv)), fetchedAt,
       ];
       added++;
     }
   });
 
-  // 只保留本年度紀錄（日期年份 = 今年），其餘清理
+  // 保留邏輯：本年度全留；前一/前前年度已入帳清除、未入帳保留；更早無條件清除
   var rows = Object.keys(byNumber).map(function (k) { return byNumber[k]; });
   var kept = rows.filter(function (row) {
-    return String(row[1]).slice(0, 4) === String(year);
+    var rowYear = Number(String(row[1]).slice(0, 4));
+    if (!rowYear) return false;
+    if (rowYear >= year) return true;
+    if (rowYear >= year - 2) return row[14] !== '已入帳';
+    return false;
   });
   var removed = rows.length - kept.length;
   kept.sort(function (a, b) { return String(b[1]).localeCompare(String(a[1])); });
 
-  sheet.clearContents();
-  sheet.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]);
-  if (kept.length > 0) {
-    sheet.getRange(2, 1, kept.length, HEADERS.length).setValues(kept);
+  // 先寫新資料、最後清尾段：中斷不會只剩表頭
+  var allRows = [HEADERS].concat(kept);
+  sheet.getRange(1, 1, allRows.length, HEADERS.length).setValues(allRows);
+  var lastRow = sheet.getLastRow();
+  if (lastRow > allRows.length) {
+    sheet.getRange(allRows.length + 1, 1, lastRow - allRows.length, HEADERS.length)
+      .clearContent();
   }
   return { added: added, total: kept.length, removed: removed };
 }
@@ -300,24 +370,3 @@ function normalizeInvoice(raw, period) {
 }
 
 
-/** 除錯：在 Apps Script 編輯器選 debugSync 按執行，看執行紀錄輸出 */
-function debugSync() {
-  var key = PropertiesService.getScriptProperties().getProperty('INVOICE_MCP_KEY');
-  if (!key) throw new Error('尚未設定 INVOICE_MCP_KEY');
-  var now = new Date();
-  var rocYear = now.getFullYear() - 1911;
-  var period = String(rocYear) + ('0' + Math.ceil((now.getMonth() + 1) / 2) * 2).slice(-2);
-  var session = mcpInitialize(key);
-  var data = mcpCallTool(key, session, 'list_invoices', { period: period, page: 1 });
-  var invoices = extractInvoices(data);
-  var info = {
-    period: period,
-    topLevelKeys: data && typeof data === 'object' ? Object.keys(data) : typeof data,
-    invoiceCount: invoices.length,
-    firstInvoiceKeys: invoices.length ? Object.keys(invoices[0]) : [],
-    firstInvoiceSample: invoices.length ? JSON.stringify(invoices[0]).slice(0, 800) : '',
-    paging: data && data.paging ? data.paging : null,
-  };
-  Logger.log(JSON.stringify(info, null, 2));
-  return info;
-}

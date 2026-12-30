@@ -19,6 +19,33 @@ const AUTH_SESSION_STORAGE_KEY = 'sync_penny_auth_session_v1'
 const AUTH_HISTORY_STORAGE_KEY = 'sync_penny_has_auth_v1'
 const CLOUD_INVOICES_STORAGE_KEY = 'sync_penny_cloud_invoices_v1'
 
+/** 本機資料損壞紀錄：key -> 原始字串（已另存備份），供 App 警告並停止自動 push */
+const corruptedKeys = new Map<string, string>()
+export function getCorruptedStorageKeys(): string[] {
+  return Array.from(corruptedKeys.keys())
+}
+function noteCorruption(key: string, raw: string | null) {
+  if (!raw) return
+  corruptedKeys.set(key, raw)
+  try {
+    localStorage.setItem(`${key}_corrupt_backup`, raw)
+  } catch {
+    // 備份失敗不阻擋
+  }
+}
+
+let storageErrorHandler: ((message: string) => void) | null = null
+export function setStorageErrorHandler(handler: ((message: string) => void) | null) {
+  storageErrorHandler = handler
+}
+function safeSetItem(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    storageErrorHandler?.('本機儲存已滿或異常，最新變更可能未保存，請盡快同步至 Google Sheet')
+  }
+}
+
 export const DEFAULT_GOOGLE_CLIENT_ID =
   '426760069264-975lg89hck9nd0c0kpi1c12dci5iilt9.apps.googleusercontent.com'
 
@@ -27,7 +54,10 @@ export function loadTransactions(): Transaction[] {
     const raw = localStorage.getItem(TX_STORAGE_KEY)
     if (!raw) return []
     const parsed = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
+    if (!Array.isArray(parsed)) {
+      noteCorruption(TX_STORAGE_KEY, raw)
+      return []
+    }
     return (parsed as Partial<Transaction>[]).map((tx) => ({
       id: tx.id || '',
       date: tx.date || '',
@@ -42,7 +72,16 @@ export function loadTransactions(): Transaction[] {
       note: tx.note || '',
       createdAt: tx.createdAt || '',
       relatedId: tx.relatedId || '',
-      synced: Boolean(tx.synced),
+      synced: tx.syncState ? tx.syncState === 'synced' : Boolean(tx.synced),
+      syncState:
+        tx.syncState === 'pendingCreate' ||
+        tx.syncState === 'pendingUpdate' ||
+        tx.syncState === 'pendingDelete' ||
+        tx.syncState === 'synced'
+          ? tx.syncState
+          : tx.synced
+            ? 'synced'
+            : 'pendingCreate',
       currency: tx.currency || '',
       toCurrency: tx.toCurrency || '',
       exchangeRate:
@@ -55,12 +94,13 @@ export function loadTransactions(): Transaction[] {
           : undefined,
     }))
   } catch {
+    noteCorruption(TX_STORAGE_KEY, localStorage.getItem(TX_STORAGE_KEY))
     return []
   }
 }
 
 export function saveTransactions(transactions: Transaction[]): void {
-  localStorage.setItem(TX_STORAGE_KEY, JSON.stringify(transactions))
+  safeSetItem(TX_STORAGE_KEY, JSON.stringify(transactions))
 }
 
 export function loadAccounts(): Account[] {
@@ -68,7 +108,10 @@ export function loadAccounts(): Account[] {
     const raw = localStorage.getItem(ACCOUNTS_STORAGE_KEY)
     if (!raw) return createDefaultAccounts()
     const parsed = JSON.parse(raw)
-    if (!Array.isArray(parsed) || parsed.length === 0) return createDefaultAccounts()
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      noteCorruption(ACCOUNTS_STORAGE_KEY, raw)
+      return createDefaultAccounts()
+    }
     return (parsed as Array<Partial<Account> & { polarity?: string }>).map((acc) => {
       const legacyType = String(acc.type || '')
       const accType: AccountType =
@@ -93,12 +136,13 @@ export function loadAccounts(): Account[] {
       }
     })
   } catch {
+    noteCorruption(ACCOUNTS_STORAGE_KEY, localStorage.getItem(ACCOUNTS_STORAGE_KEY))
     return createDefaultAccounts()
   }
 }
 
 export function saveAccounts(accounts: Account[]): void {
-  localStorage.setItem(ACCOUNTS_STORAGE_KEY, JSON.stringify(accounts))
+  safeSetItem(ACCOUNTS_STORAGE_KEY, JSON.stringify(accounts))
 }
 
 export function loadCategories(): CategoryItem[] {
@@ -106,7 +150,10 @@ export function loadCategories(): CategoryItem[] {
     const raw = localStorage.getItem(CATEGORIES_STORAGE_KEY)
     if (!raw) return createDefaultCategories()
     const parsed = JSON.parse(raw)
-    if (!Array.isArray(parsed) || parsed.length === 0) return createDefaultCategories()
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      noteCorruption(CATEGORIES_STORAGE_KEY, raw)
+      return createDefaultCategories()
+    }
     return (parsed as Partial<CategoryItem>[]).map((cat, idx) => ({
       id: cat.id || '',
       name: cat.name || '未命名分類',
@@ -121,12 +168,13 @@ export function loadCategories(): CategoryItem[] {
       sortOrder: Number(cat.sortOrder) || idx + 1,
     }))
   } catch {
+    noteCorruption(CATEGORIES_STORAGE_KEY, localStorage.getItem(CATEGORIES_STORAGE_KEY))
     return createDefaultCategories()
   }
 }
 
 export function saveCategories(categories: CategoryItem[]): void {
-  localStorage.setItem(CATEGORIES_STORAGE_KEY, JSON.stringify(categories))
+  safeSetItem(CATEGORIES_STORAGE_KEY, JSON.stringify(categories))
 }
 
 export function loadRecurringRules(): RecurringRule[] {
@@ -149,7 +197,10 @@ export function loadRecurringRules(): RecurringRule[] {
       virtualAccountId: rule.virtualAccountId || '',
       toAccountId: rule.toAccountId || '',
       toVirtualAccountId: rule.toVirtualAccountId || '',
-      dayOfMonth: Math.min(31, Math.max(1, Number(rule.dayOfMonth) || 1)),
+      dayOfMonth:
+        rule.dayOfMonth === null || rule.dayOfMonth === undefined
+          ? null
+          : Math.min(31, Math.max(1, Number(rule.dayOfMonth) || 1)),
       note: rule.note || '',
       lastPostedMonth: rule.lastPostedMonth || '',
       isActive: rule.isActive !== false,
@@ -157,6 +208,8 @@ export function loadRecurringRules(): RecurringRule[] {
         rule.exchangeRate !== undefined && Number(rule.exchangeRate) > 0
           ? Number(rule.exchangeRate)
           : undefined,
+      fee:
+        rule.fee !== undefined && Number(rule.fee) > 0 ? Number(rule.fee) : undefined,
     }))
   } catch {
     return []
@@ -164,7 +217,7 @@ export function loadRecurringRules(): RecurringRule[] {
 }
 
 export function saveRecurringRules(rules: RecurringRule[]): void {
-  localStorage.setItem(RECURRING_STORAGE_KEY, JSON.stringify(rules))
+  safeSetItem(RECURRING_STORAGE_KEY, JSON.stringify(rules))
 }
 
 export function loadSyncConfig(): SyncConfig {
@@ -212,34 +265,36 @@ export function loadSyncConfig(): SyncConfig {
 }
 
 export function saveSyncConfig(config: SyncConfig): void {
-  localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(config))
+  safeSetItem(CONFIG_STORAGE_KEY, JSON.stringify(config))
 }
 
+// access token 只放記憶體、不落地儲存；舊版存過的 token 一併清掉
+let memoryAuthSession: AuthSession | null = null
 export function loadAuthSession(): AuthSession | null {
   try {
-    const raw = localStorage.getItem(AUTH_SESSION_STORAGE_KEY)
-    if (!raw) return null
-    const parsed = JSON.parse(raw) as Partial<AuthSession>
-    if (!parsed.accessToken || !parsed.expiresAt) return null
-    if (parsed.expiresAt <= Date.now() + 15_000) {
-      localStorage.removeItem(AUTH_SESSION_STORAGE_KEY)
-      return null
-    }
-    return {
-      accessToken: parsed.accessToken,
-      expiresAt: parsed.expiresAt,
-    }
+    localStorage.removeItem(AUTH_SESSION_STORAGE_KEY)
   } catch {
+    // ignore
+  }
+  if (!memoryAuthSession) return null
+  if (memoryAuthSession.expiresAt <= Date.now() + 15_000) {
+    memoryAuthSession = null
     return null
   }
+  return memoryAuthSession
 }
 
 export function saveAuthSession(session: AuthSession): void {
-  localStorage.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(session))
+  memoryAuthSession = session
 }
 
 export function clearAuthSession(): void {
-  localStorage.removeItem(AUTH_SESSION_STORAGE_KEY)
+  memoryAuthSession = null
+  try {
+    localStorage.removeItem(AUTH_SESSION_STORAGE_KEY)
+  } catch {
+    // ignore
+  }
 }
 
 export function hasGoogleAuthHistory(): boolean {
@@ -277,7 +332,7 @@ export function loadCloudInvoices(): CloudInvoice[] {
 }
 
 export function saveCloudInvoices(invoices: CloudInvoice[]): void {
-  localStorage.setItem(CLOUD_INVOICES_STORAGE_KEY, JSON.stringify(invoices))
+  safeSetItem(CLOUD_INVOICES_STORAGE_KEY, JSON.stringify(invoices))
 }
 
 /**
