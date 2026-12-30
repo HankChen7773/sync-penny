@@ -31,6 +31,7 @@ const req = (patch: Partial<FamilyRequest>): FamilyRequest => ({
   handledAt: '',
   acceptedTxId: '',
   updatedAt: '2026-12-30 22:00:00',
+  sourceTxId: '',
   ...patch,
 })
 

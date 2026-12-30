@@ -1313,7 +1313,7 @@ export async function fetchAllSheetData(
   spreadsheetId: string,
   names: SheetTabNames,
 ): Promise<PulledSheetData> {
-  const created = await ensureSheetTabsExist(accessToken, spreadsheetId, [
+  await ensureSheetTabsExist(accessToken, spreadsheetId, [
     names.sheetName,
     names.accountsSheetName,
     names.categoriesSheetName,
@@ -1353,7 +1353,7 @@ export const FAMILY_REQUESTS_TAB = 'FamilyRequests'
 export const FAMILY_MEMBER_HEADERS = ['成員ID', '暱稱', '加入時間', '啟用', '帳本試算表ID']
 export const FAMILY_REQUEST_HEADERS = [
   '通知ID', '發出人ID', '發出人', '接收人ID', '接收人', '日期', '類型', '金額',
-  '幣別', '備註', '狀態', '發出時間', '處理時間', '入帳交易ID', '更新時間',
+  '幣別', '備註', '狀態', '發出時間', '處理時間', '入帳交易ID', '更新時間', '來源交易ID',
 ]
 
 /** 確保家庭共享表的兩個分頁與表頭存在 */
@@ -1364,9 +1364,7 @@ export async function ensureFamilyTabs(accessToken: string, spreadsheetId: strin
   ])
   // 表頭每次確保（舊表補上帳本試算表ID欄），只寫第一列不動資料
   await writeHeaderRow(accessToken, spreadsheetId, FAMILY_MEMBERS_TAB, FAMILY_MEMBER_HEADERS)
-  if (created.has(FAMILY_REQUESTS_TAB)) {
-    await writeHeaderRow(accessToken, spreadsheetId, FAMILY_REQUESTS_TAB, FAMILY_REQUEST_HEADERS)
-  }
+  await writeHeaderRow(accessToken, spreadsheetId, FAMILY_REQUESTS_TAB, FAMILY_REQUEST_HEADERS)
 }
 
 /** 建立家庭共享試算表（由建立者 App 建立，之後分享編輯權限給家人） */
@@ -1448,6 +1446,7 @@ function parseFamilyRequests(rows: string[][]): FamilyRequest[] {
       handledAt: parseSheetDateTime(row[12]),
       acceptedTxId: row[13]?.trim() || '',
       updatedAt: parseSheetDateTime(row[14]),
+      sourceTxId: row[15]?.trim() || '',
     }))
 }
 
@@ -1456,6 +1455,7 @@ function familyRequestToRow(req: FamilyRequest): Array<string | number> {
     req.requestId, req.senderId, req.senderName, req.recipientId, req.recipientName,
     req.date, req.type === 'income' ? '收入' : '支出', req.amount, req.currency,
     req.note, req.status, req.createdAt, req.handledAt, req.acceptedTxId, req.updatedAt,
+    req.sourceTxId,
   ]
 }
 
@@ -1466,7 +1466,7 @@ export async function fetchFamilyData(
   await ensureFamilyTabs(accessToken, spreadsheetId)
   const [memberRows, requestRows] = await batchGetValues(accessToken, spreadsheetId, [
     `${FAMILY_MEMBERS_TAB}!A2:E`,
-    `${FAMILY_REQUESTS_TAB}!A2:O`,
+    `${FAMILY_REQUESTS_TAB}!A2:P`,
   ])
   return { members: parseFamilyMembers(memberRows), requests: parseFamilyRequests(requestRows) }
 }
@@ -1510,7 +1510,7 @@ export async function appendFamilyRequest(
   // 冪等：同 requestId 已存在不重複寫入
   const ids = await getValues(accessToken, spreadsheetId, `${FAMILY_REQUESTS_TAB}!A2:A`)
   if (ids.some((r) => r[0] === req.requestId)) return
-  await appendRows(accessToken, spreadsheetId, FAMILY_REQUESTS_TAB, 'O', [familyRequestToRow(req)])
+  await appendRows(accessToken, spreadsheetId, FAMILY_REQUESTS_TAB, 'P', [familyRequestToRow(req)])
 }
 
 /** 即時重讀單筆通知（競態檢查用），找不到回 null */
@@ -1519,7 +1519,7 @@ export async function fetchFamilyRequest(
   spreadsheetId: string,
   requestId: string,
 ): Promise<FamilyRequest | null> {
-  const rows = await getValues(accessToken, spreadsheetId, `${FAMILY_REQUESTS_TAB}!A2:O`)
+  const rows = await getValues(accessToken, spreadsheetId, `${FAMILY_REQUESTS_TAB}!A2:P`)
   return parseFamilyRequests(rows).find((r) => r.requestId === requestId) ?? null
 }
 
@@ -1533,7 +1533,7 @@ export async function updateFamilyRequest(
   const idx = idRows.findIndex((r) => r[0] === req.requestId)
   if (idx === -1) return false
   const rowNumber = idx + 2
-  const range = `${FAMILY_REQUESTS_TAB}!A${rowNumber}:O${rowNumber}`
+  const range = `${FAMILY_REQUESTS_TAB}!A${rowNumber}:P${rowNumber}`
   await parseGoogleResponse(
     await googleFetch(
       `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=RAW`,

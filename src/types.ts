@@ -138,6 +138,8 @@ export interface FamilyRequest {
   handledAt: string
   acceptedTxId: string
   updatedAt: string
+  /** 由哪筆紀錄發出（防同一筆重複發送），手動通知為空 */
+  sourceTxId: string
 }
 
 export interface SyncConfig {

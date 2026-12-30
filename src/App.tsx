@@ -412,6 +412,7 @@ function App() {
   const [familySendAmount, setFamilySendAmount] = useState('')
   const [familySendDate, setFamilySendDate] = useState(getTodayDateString())
   const [familySendNote, setFamilySendNote] = useState('')
+  const [familySendSourceTxId, setFamilySendSourceTxId] = useState('')
   const [authSession, setAuthSession] = useState<AuthSession | null>(() => loadAuthSession())
   const [authGateDismissed, setAuthGateDismissed] = useState(false)
   const [authGateBusy, setAuthGateBusy] = useState(false)
@@ -2336,6 +2337,7 @@ const isForeignToForeignTransfer = (
     amount: number
     date: string
     note: string
+    sourceTxId?: string
   }) => {
     const others = familyRef.current.members.filter(
       (m) => m.isActive && m.memberId !== configRef.current.familyMemberId,
@@ -2345,6 +2347,7 @@ const isForeignToForeignTransfer = (
     setFamilySendAmount(prefill ? String(prefill.amount) : '')
     setFamilySendDate(prefill?.date || getTodayDateString())
     setFamilySendNote(prefill?.note ?? '')
+    setFamilySendSourceTxId(prefill?.sourceTxId ?? '')
     setShowFamilySendModal(true)
   }
 
@@ -2395,11 +2398,22 @@ const isForeignToForeignTransfer = (
         handledAt: '',
         acceptedTxId: '',
         updatedAt: now,
+        sourceTxId: familySendSourceTxId,
       }
       await enqueueSync(async () => {
         const sheetId = cfg.familySpreadsheetId.trim()
         const access = await checkSpreadsheetEditAccess(activeSession.accessToken, sheetId)
         if (!access.canEdit) throw new Error('你對家庭共享試算表沒有編輯權限，無法發出通知')
+        if (req.sourceTxId) {
+          const { requests: latest } = await fetchFamilyData(activeSession.accessToken, sheetId)
+          const dup = latest.some(
+            (r) =>
+              r.sourceTxId === req.sourceTxId &&
+              r.senderId === me.memberId &&
+              (r.status === 'pending' || r.status === 'processing' || r.status === 'accepted'),
+          )
+          if (dup) throw new Error('這筆紀錄已經發出過通知，不得重複發送')
+        }
         await appendFamilyRequest(activeSession.accessToken, sheetId, req)
       })
       updateFamilyCache(familyRef.current.members, [req, ...familyRef.current.requests])
@@ -5827,15 +5841,37 @@ const isForeignToForeignTransfer = (
                   <button
                     type="button"
                     className="icon-btn"
-                    title="通知家人記帳（帶入此筆內容）"
+                    title={
+                      familyRequests.some(
+                        (r) =>
+                          r.sourceTxId === editingTx.id &&
+                          r.senderId === config.familyMemberId &&
+                          (r.status === 'pending' ||
+                            r.status === 'processing' ||
+                            r.status === 'accepted'),
+                      )
+                        ? '這筆紀錄已發出通知，不得重複發送'
+                        : '通知家人記帳（帶入此筆內容）'
+                    }
                     aria-label="通知家人記帳（帶入此筆內容）"
-                    disabled={busy}
+                    disabled={
+                      busy ||
+                      familyRequests.some(
+                        (r) =>
+                          r.sourceTxId === editingTx.id &&
+                          r.senderId === config.familyMemberId &&
+                          (r.status === 'pending' ||
+                            r.status === 'processing' ||
+                            r.status === 'accepted'),
+                      )
+                    }
                     onClick={() =>
                       openFamilySend({
                         type: editingTx.type === 'income' ? 'income' : 'expense',
                         amount: Number(editTxAmount) || editingTx.amount,
                         date: editTxDate || editingTx.date,
                         note: editTxNote.trim() || editingTx.note,
+                        sourceTxId: editingTx.id,
                       })
                     }
                   >
