@@ -85,17 +85,25 @@ describe('parseTransactions（經 fetchTransactionsFromSheet）', () => {
     ]
     const txs = await fetchTransactionsFromSheet('tok', sid(), 'Transactions')
     expect(txs[0]).toMatchObject({ type: 'expense', category: '其他', amount: 0 })
-    // 現況紀錄：千分位字串 Number() 為 NaN → 0（UNFORMATTED_VALUE 下正常不應出現）
-    expect(txs[1].amount).toBe(0)
+    // 千分位字串容忍解析
+    expect(txs[1].amount).toBe(1000)
   })
 
-  it('日期字串原樣保留（不驗證格式）', async () => {
+  it('日期序列號換算 yyyy-MM-dd；一般日期字串原樣保留', async () => {
     rowsByRange['Transactions!A2:P'] = [
-      ['TX-1', '46000', '支出', '午餐', '100', 'cash'],
+      // 46000 = 1899-12-30 + 46000 天 = 2025-12-09；createdAt 46023.5 = 2026-01-01 12:00:00
+      ['TX-1', '46000', '支出', '午餐', '100', 'cash', '', '', '46023.5'],
+      ['TX-2', '2026-12-01', '支出', '午餐', '100', 'cash', '', '', '2026-12-01 12:00:00'],
+      ['TX-3', 46000, '支出', '午餐', '1,234.5', 'cash', 'bank', '', '', '', 'TWD', 'USD', '0.03125', '1,000'],
     ]
-    const [tx] = await fetchTransactionsFromSheet('tok', sid(), 'Transactions')
-    // 現況紀錄：日期型別格子經 UNFORMATTED_VALUE 變序列號時，解析層不換算
-    expect(tx.date).toBe('46000')
+    const txs = await fetchTransactionsFromSheet('tok', sid(), 'Transactions')
+    expect(txs[0].date).toBe('2025-12-09')
+    expect(txs[0].createdAt).toBe('2026-01-01 12:00:00')
+    expect(txs[1].date).toBe('2026-12-01')
+    expect(txs[1].createdAt).toBe('2026-12-01 12:00:00')
+    expect(txs[2].date).toBe('2025-12-09')
+    expect(txs[2].amount).toBe(1234.5)
+    expect(txs[2].toAmount).toBe(1000)
   })
 })
 
@@ -203,6 +211,16 @@ describe('parseCloudInvoices（經 fetchCloudInvoicesFromSheet）', () => {
     expect(invoices[1]).toMatchObject({
       amount: 0, prizeAmount: 0, posted: false,
       categoryId: 'CAT-EXP-8DXL-64', category: '載具匯入', currency: 'TWD',
+    })
+  })
+
+  it('金額千分位與日期/抓取時間序列號換算', async () => {
+    rowsByRange['CloudInvoices!A2:T'] = [
+      ['AB12345678', '46000', '12:00:00', '11512', '', '', '1,200', 'TWD', '', '店家', '', '', '', '2,000', '未入帳', '', '', '', '', '46023.5'],
+    ]
+    const [inv] = await fetchCloudInvoicesFromSheet('tok', sid(), 'CloudInvoices')
+    expect(inv).toMatchObject({
+      date: '2025-12-09', amount: 1200, prizeAmount: 2000, fetchedAt: '2026-01-01 12:00:00',
     })
   })
 

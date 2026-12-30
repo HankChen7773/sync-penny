@@ -2,6 +2,16 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
 import { Calculator } from './Calculator'
 import { computeAggregates, txCurrency, txToAmount } from './aggregates'
+import { archiveProblems, archivedNonZeroProblems } from './lib/archive'
+import {
+  getCurrentMonthRange,
+  getTodayDateString,
+  getYesterdayDateString,
+} from './lib/date'
+import { feeTxId, findFeeTx, isFeeTx } from './lib/fee'
+import { formatMoney, round2 } from './lib/format'
+import { mergeRemoteTransactions } from './lib/merge'
+import { planRecurringPosting } from './lib/recurring'
 import {
   createDefaultAccounts,
   createDefaultCategories,
@@ -137,57 +147,6 @@ function groupCategoriesByParent(
   return groups
 }
 
-const CURRENCY_SYMBOLS: Record<string, string> = {
-  TWD: '$', USD: '$', HKD: '$', AUD: '$', CAD: '$', SGD: '$', NZD: '$',
-  JPY: '¥', CNY: '¥', EUR: '€', GBP: '£', KRW: '₩', THB: '฿',
-  VND: '₫', PHP: '₱', INR: '₹', RUB: '₽', TRY: '₺',
-}
-
-function formatMoney(amount: number, currency?: string): string {
-  const sign = amount < 0 ? '-' : ''
-  const abs = Math.abs(amount).toLocaleString(undefined, { maximumFractionDigits: 2 })
-  const symbol = (currency && CURRENCY_SYMBOLS[currency]) || '$'
-  return `${sign}${symbol}${abs}`
-}
-
-function taipeiDateString(date: Date): string {
-  // en-CA 格式為 YYYY-MM-DD；固定 Asia/Taipei，不受裝置時區影響
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Taipei',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(date)
-}
-
-function getTodayDateString(): string {
-  return taipeiDateString(new Date())
-}
-
-function getYesterdayDateString(): string {
-  return taipeiDateString(new Date(Date.now() - 24 * 60 * 60 * 1000))
-}
-
-function getCurrentMonthRange(): { start: string; end: string } {
-  const today = getTodayDateString()
-  const year = Number(today.slice(0, 4))
-  const month = Number(today.slice(5, 7))
-  const lastDay = new Date(year, month, 0).getDate()
-  return {
-    start: `${today.slice(0, 7)}-01`,
-    end: `${today.slice(0, 7)}-${String(lastDay).padStart(2, '0')}`,
-  }
-}
-
-function getScheduledDateForMonth(monthStr: string, dayOfMonth: number): string {
-  const [yStr, mStr] = monthStr.split('-')
-  const year = Number(yStr) || 2026
-  const month = Number(mStr) || 1
-  const maxDay = new Date(year, month, 0).getDate()
-  const clampedDay = Math.min(Math.max(1, Math.floor(dayOfMonth)), maxDay)
-  return `${year}-${String(month).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`
-}
-
 const iconProps = {
   width: 16,
   height: 16,
@@ -279,33 +238,6 @@ const TagIcon = () => (
     <circle cx="7" cy="7" r="1" />
   </svg>
 )
-
-/** 金額四捨五入到分 */
-function round2(n: number): number {
-  return Math.round(n * 100) / 100
-}
-
-/** 手續費附屬紀錄 ID：FEE-<主轉帳ID>，靠 ID 辨識不靠分類名稱 */
-function feeTxId(mainTxId: string): string {
-  return `FEE-${mainTxId}`
-}
-
-/** 是否為手續費附屬紀錄（ID 前綴或 relatedId 指向主轉帳；主紀錄不存在的孤兒不算鎖定） */
-function isFeeTx(tx: Transaction, all: Transaction[]): boolean {
-  if (tx.type !== 'expense' || !tx.relatedId) return false
-  if (!all.some((t) => t.id === tx.relatedId && t.type === 'transfer')) return false
-  return tx.id === feeTxId(tx.relatedId) || tx.id.startsWith('FEE-') || tx.category === '手續費'
-}
-
-/** 找主轉帳的手續費附屬紀錄（靠 ID/relatedId，不靠分類名稱） */
-function findFeeTx(all: Transaction[], mainTxId: string): Transaction | undefined {
-  return all.find(
-    (t) =>
-      t.type === 'expense' &&
-      t.relatedId === mainTxId &&
-      (t.id === feeTxId(mainTxId) || t.id.startsWith('FEE-') || t.category === '手續費'),
-  )
-}
 
 /** Web App URL 格式驗證（第 3 項） */
 function isValidScriptUrl(url: string): boolean {
@@ -1250,26 +1182,6 @@ const isForeignToForeignTransfer = (
     }
   }, [aggregates, accounts, authSession, config.spreadsheetId, config.summarySheetName])
 
-  /** pull 合併：遠端為基準，本機待辦（待新增/待更新/待刪除）優先保留 */
-  const mergeRemoteTransactions = (remoteTx: Transaction[], localTx: Transaction[]) => {
-    const localById = new Map(localTx.map((t) => [t.id, t]))
-    const merged: Transaction[] = []
-    const seen = new Set<string>()
-    for (const remote of [...remoteTx].reverse()) {
-      seen.add(remote.id)
-      const local = localById.get(remote.id)
-      const state = local?.syncState ?? (local?.synced ? 'synced' : 'pendingCreate')
-      if (local && state !== 'synced') merged.push(local)
-      else merged.push(remote)
-    }
-    for (const local of localTx) {
-      if (seen.has(local.id)) continue
-      const state = local.syncState ?? (local.synced ? 'synced' : 'pendingCreate')
-      if (state !== 'synced') merged.push(local)
-    }
-    return merged
-  }
-
   const processDueRecurringRules = async (
     rulesList: RecurringRule[],
     txList: Transaction[],
@@ -1288,105 +1200,18 @@ const isForeignToForeignTransfer = (
     }
     recurringCheckInFlightRef.current = true
     try {
-      const todayStr = getTodayDateString()
-      const currentMonth = todayStr.slice(0, 7)
-      const nowIso = formatTaipeiDateTime(new Date())
-
-      const newTxs: Transaction[] = []
-      const watermarkByRuleId = new Map<string, string>()
-      const nextMonthOf = (monthStr: string) => {
-        let [yy, mm] = monthStr.split('-').map(Number)
-        mm += 1
-        if (mm > 12) { mm = 1; yy += 1 }
-        return `${yy}-${String(mm).padStart(2, '0')}`
-      }
-
-      for (const rule of rulesList) {
-        if (!rule.isActive) continue
-        if (!rule.dayOfMonth) continue
-        if (rule.amount <= 0 || !rule.accountId) continue
-        if (rule.txType === 'transfer' && (!rule.toAccountId || (rule.toAccountId === rule.accountId && (rule.toVirtualAccountId || '') === (rule.virtualAccountId || '')))) {
-          continue
-        }
-        // 逐月補登：水位只推進到最後一個確認處理完的月份（已到期且入帳/已存在）；
-        // 當月未到期停在前一個月；積壓超過 24 個月先補 24 個月，下次開啟續補
-        let postMonth = rule.lastPostedMonth ? nextMonthOf(rule.lastPostedMonth) : currentMonth
-        let processedMonth = rule.lastPostedMonth || ''
-        for (let guard = 0; guard < 24 && postMonth <= currentMonth; guard++) {
-          const scheduledDate = getScheduledDateForMonth(postMonth, rule.dayOfMonth)
-          if (scheduledDate > todayStr) break
-          const alreadyPosted =
-            txList.some((tx) => tx.relatedId === rule.id && tx.date.startsWith(postMonth)) ||
-            newTxs.some((tx) => tx.relatedId === rule.id && tx.date.startsWith(postMonth))
-          if (!alreadyPosted) {
-            const txKind: TxIdKind =
-              rule.txType === 'income' ? 'INC' : rule.txType === 'transfer' ? 'TRF' : 'EXP'
-            const ruleRate =
-              rule.txType === 'transfer' && rule.exchangeRate && rule.exchangeRate > 0
-                ? rule.exchangeRate
-                : 1
-            const mainTx: Transaction = {
-              id: generateTransactionId(scheduledDate, txKind),
-              date: scheduledDate,
-              type: rule.txType,
-              category: rule.txType === 'transfer' ? '轉帳' : rule.category,
-              amount: rule.amount,
-              accountId: rule.accountId,
-              virtualAccountId: rule.virtualAccountId || '',
-              toAccountId: rule.txType === 'transfer' ? rule.toAccountId || '' : '',
-              toVirtualAccountId: rule.txType === 'transfer' ? rule.toVirtualAccountId || '' : '',
-              note: rule.note ? `[固定] ${rule.note}` : '[固定收支]',
-              createdAt: nowIso,
-              relatedId: rule.id,
-              synced: false,
-              currency: accounts.find((a) => a.id === rule.accountId)?.currency || 'TWD',
-              toCurrency:
-                rule.txType === 'transfer'
-                  ? accounts.find((a) => a.id === rule.toAccountId)?.currency || ''
-                  : '',
-              exchangeRate: rule.txType === 'transfer' ? ruleRate : undefined,
-              toAmount:
-                rule.txType === 'transfer'
-                  ? Math.round(rule.amount * ruleRate * 100) / 100
-                  : undefined,
-              syncState: 'pendingCreate',
-            }
-            newTxs.push(mainTx)
-            if (rule.txType === 'transfer' && rule.fee && rule.fee > 0) {
-              newTxs.push({
-                id: feeTxId(mainTx.id),
-                date: scheduledDate,
-                type: 'expense',
-                category: '手續費',
-                amount: round2(rule.fee),
-                accountId: rule.accountId,
-                virtualAccountId: rule.virtualAccountId || '',
-                toAccountId: '',
-                toVirtualAccountId: '',
-                note: `轉帳至 ${accounts.find((a) => a.id === rule.toAccountId)?.name || rule.toAccountId} 手續費`,
-                createdAt: nowIso,
-                relatedId: mainTx.id,
-                synced: false,
-                syncState: 'pendingCreate',
-                currency: accounts.find((a) => a.id === rule.accountId)?.currency || 'TWD',
-              })
-            }
-          }
-          processedMonth = postMonth
-          postMonth = nextMonthOf(postMonth)
-        }
-        if (processedMonth && processedMonth !== rule.lastPostedMonth) {
-          watermarkByRuleId.set(rule.id, processedMonth)
-        }
-      }
+      const { newTxs, watermarkByRuleId, nextRules } = planRecurringPosting(
+        rulesList,
+        txList,
+        getTodayDateString(),
+        accounts,
+        { nowIso: formatTaipeiDateTime(new Date()) },
+      )
 
       if (newTxs.length === 0 && watermarkByRuleId.size === 0) {
         return { postedCount: 0, updatedTransactions: txList, updatedRules: rulesList }
       }
 
-      const nextRules = rulesList.map((r) =>
-        watermarkByRuleId.has(r.id) ? { ...r, lastPostedMonth: watermarkByRuleId.get(r.id)! } : r,
-      )
       let nextTxs = [...newTxs, ...txList]
 
       updateRecurringRules(nextRules)
@@ -1809,26 +1634,7 @@ const isForeignToForeignTransfer = (
       [],
       txs.filter((t) => t.syncState !== 'pendingDelete'),
     )
-    const problems: string[] = []
-    for (const acc of accs) {
-      if (!acc.isArchived) continue
-      if (acc.kind === 'physical') {
-        const actual = agg.reconciliation.get(acc.id)?.actual ?? 0
-        if (Math.abs(actual) > 0.005) {
-          problems.push(`「${acc.name}」實際餘額 ${formatMoney(actual, acc.currency)}`)
-        }
-      }
-      const byCurrency = new Map<string, number>()
-      for (const pair of agg.pairTotals) {
-        const hit = acc.kind === 'virtual' ? pair.virtualId === acc.id : pair.physicalId === acc.id && pair.virtualId !== ''
-        if (hit) byCurrency.set(pair.currency, (byCurrency.get(pair.currency) ?? 0) + pair.balance)
-      }
-      for (const [cur, bal] of byCurrency) {
-        if (Math.abs(bal) > 0.005) {
-          problems.push(`「${acc.name}」虛擬分配 ${cur} ${formatMoney(bal, cur)}`)
-        }
-      }
-    }
+    const problems = archivedNonZeroProblems(accs, agg)
     const signature = problems.join('|')
     if (problems.length > 0 && signature !== archivedWarnedSignatureRef.current) {
       archivedWarnedSignatureRef.current = signature
@@ -3258,36 +3064,7 @@ const isForeignToForeignTransfer = (
     if (!acc.isArchived) {
       // 封存前檢查：實體實際餘額歸零、各虛擬標籤各幣別歸零、無啟用中排程引用；
       // 虛擬帳戶各幣別歸零。未歸零擋下並列原因（封存後不計入淨資產）
-      const problems: string[] = []
-      if (acc.kind === 'physical') {
-        const actual = aggregates.reconciliation.get(acc.id)?.actual ?? 0
-        if (Math.abs(actual) > 0.005) {
-          problems.push(`實際餘額 ${formatMoney(actual, acc.currency)} 未歸零`)
-        }
-        const activeRules = recurringRules.filter(
-          (r) => r.isActive && (r.accountId === acc.id || r.toAccountId === acc.id),
-        )
-        if (activeRules.length > 0) {
-          problems.push(`尚有 ${activeRules.length} 條啟用中排程引用此帳戶，請先暫停或改帳戶`)
-        }
-      }
-      const byCurrency = new Map<string, number>()
-      for (const pair of aggregates.pairTotals) {
-        const hit =
-          acc.kind === 'virtual'
-            ? pair.virtualId === acc.id
-            : pair.physicalId === acc.id && pair.virtualId !== ''
-        if (hit) byCurrency.set(pair.currency, (byCurrency.get(pair.currency) ?? 0) + pair.balance)
-      }
-      for (const [cur, bal] of byCurrency) {
-        if (Math.abs(bal) > 0.005) {
-          problems.push(
-            acc.kind === 'virtual'
-              ? `${cur} 餘額 ${formatMoney(bal, cur)} 未歸零`
-              : `虛擬分配 ${cur} ${formatMoney(bal, cur)} 未歸零`,
-          )
-        }
-      }
+      const problems = archiveProblems(acc, aggregates, recurringRules)
       if (problems.length > 0) {
         showNotice({
           kind: 'error',

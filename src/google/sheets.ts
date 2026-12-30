@@ -79,6 +79,34 @@ function normalizeRows(values: unknown[][] | undefined): string[][] {
   return (values ?? []).map((row) => row.map(normalizeCell))
 }
 
+/** 金額/匯率解析：容忍手動輸入的千分位逗號與空白（App 本身寫純數字） */
+function parseSheetNumber(value: string | undefined): number {
+  if (value === undefined) return NaN
+  return Number(value.replace(/[\s,]/g, ''))
+}
+
+/** Sheets 日期序列號（1899-12-30 起算）偵測：純數字且在合理範圍才換算 */
+function sheetSerialToDate(value: string | undefined): Date | null {
+  const raw = value?.trim() ?? ''
+  if (!/^\d+(\.\d+)?$/.test(raw)) return null
+  const serial = Number(raw)
+  if (serial < 20000 || serial > 80000) return null
+  return new Date(Date.UTC(1899, 11, 30) + Math.round(serial * 86400000))
+}
+const pad2 = (n: number) => String(n).padStart(2, '0')
+/** 日期欄：序列號換 yyyy-MM-dd，一般日期字串原樣保留 */
+function parseSheetDate(value: string | undefined): string {
+  const d = sheetSerialToDate(value)
+  if (!d) return value || ''
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`
+}
+/** 日期時間欄：序列號（含小數時刻）換 yyyy-MM-dd HH:mm:ss，字串原樣保留 */
+function parseSheetDateTime(value: string | undefined): string {
+  const d = sheetSerialToDate(value)
+  if (!d) return value || ''
+  return `${parseSheetDate(value)} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}:${pad2(d.getUTCSeconds())}`
+}
+
 /** 讀取單一範圍（UNFORMATTED_VALUE，避免顯示格式如 1,000 污染數值解析） */
 async function getValues(
   accessToken: string,
@@ -608,7 +636,7 @@ function parseAccounts(rows: string[][]): Account[] {
             row[8]?.trim() ||
             (kindCell !== '虛擬' && kindCell !== '實體' ? kindCell : ''),
           type: parseTypeMarker(row[3]),
-          initialBalance: isVirtual ? 0 : Number(isNineCol ? row[5] : row[4]) || 0,
+          initialBalance: isVirtual ? 0 : parseSheetNumber(isNineCol ? row[5] : row[4]) || 0,
           currency: isVirtual ? '' : (isNineCol ? row[6] : row[5])?.trim() || 'TWD',
           isArchived: String(isNineCol ? row[7] : row[6]).toUpperCase() === 'TRUE',
           note: (isNineCol ? row[8] : row[7]) || '',
@@ -630,7 +658,7 @@ function parseAccounts(rows: string[][]): Account[] {
         kind: 'physical',
         legacyParentId: '',
         type,
-        initialBalance: Number(hasPolarityCol ? row[4] : row[3]) || 0,
+        initialBalance: parseSheetNumber(hasPolarityCol ? row[4] : row[3]) || 0,
         currency: (hasPolarityCol ? row[5] : row[4])?.trim() || 'TWD',
         isArchived: String(hasPolarityCol ? row[6] : row[5]).toUpperCase() === 'TRUE',
         note: (hasPolarityCol ? row[7] : row[6]) || '',
@@ -821,14 +849,14 @@ function parseTransactions(rows: string[][]): Transaction[] {
       const hasNineOrMoreCols = row.length >= 9
       return {
         id: row[0] || '',
-        date: row[1] || '',
+        date: parseSheetDate(row[1]),
         type,
         category: row[3] || '其他',
-        amount: Number(row[4]) || 0,
+        amount: parseSheetNumber(row[4]) || 0,
         accountId: row[5] || '',
         toAccountId: hasNineOrMoreCols ? row[6] || '' : '',
         note: hasNineOrMoreCols ? row[7] || '' : row[6] || '',
-        createdAt: hasNineOrMoreCols ? row[8] || '' : row[7] || '',
+        createdAt: parseSheetDateTime(hasNineOrMoreCols ? row[8] : row[7]),
         relatedId: row[9] || '',
         synced: true,
         syncState: 'synced',
@@ -837,10 +865,10 @@ function parseTransactions(rows: string[][]): Transaction[] {
         currency: row[10]?.trim() || '',
         toCurrency: row[11]?.trim() || '',
         exchangeRate:
-          row[12] !== undefined && Number(row[12]) > 0 ? Number(row[12]) : undefined,
+          parseSheetNumber(row[12]) > 0 ? parseSheetNumber(row[12]) : undefined,
         toAmount:
-          row[13] !== undefined && row[13] !== '' && Number.isFinite(Number(row[13]))
-            ? Number(row[13])
+          row[13] !== undefined && row[13] !== '' && Number.isFinite(parseSheetNumber(row[13]))
+            ? parseSheetNumber(row[13])
             : undefined,
       }
     })
@@ -1023,7 +1051,7 @@ function parseRecurring(rows: string[][]): RecurringRule[] {
         id: row[0].trim(),
         txType,
         category: row[2]?.trim() || (txType === 'transfer' ? '轉帳' : '其他'),
-        amount: Number(row[3]) || 0,
+        amount: parseSheetNumber(row[3]) || 0,
         accountId: row[4]?.trim() || '',
         toAccountId: row[5]?.trim() || '',
         dayOfMonth: parsedDay,
@@ -1031,10 +1059,10 @@ function parseRecurring(rows: string[][]): RecurringRule[] {
         lastPostedMonth: row[8]?.trim() || '',
         isActive: String(row[9] ?? 'TRUE').toUpperCase() !== 'FALSE',
         exchangeRate:
-          row[10] !== undefined && Number(row[10]) > 0 ? Number(row[10]) : undefined,
+          parseSheetNumber(row[10]) > 0 ? parseSheetNumber(row[10]) : undefined,
         virtualAccountId: row[11]?.trim() || '',
         toVirtualAccountId: row[12]?.trim() || '',
-        fee: row[13] !== undefined && Number(row[13]) > 0 ? Number(row[13]) : undefined,
+        fee: parseSheetNumber(row[13]) > 0 ? parseSheetNumber(row[13]) : undefined,
       }
     })
 }
@@ -1159,25 +1187,25 @@ function parseCloudInvoices(rows: string[][]): CloudInvoice[] {
     .filter((row) => row[0])
     .map((row): CloudInvoice => ({
       invoiceNumber: row[0] || '',
-      date: row[1] || '',
+      date: parseSheetDate(row[1]),
       time: row[2] || '',
       period: row[3] || '',
       categoryId: row[4] || 'CAT-EXP-8DXL-64',
       category: row[5] || '載具匯入',
-      amount: Number(row[6]) || 0,
+      amount: parseSheetNumber(row[6]) || 0,
       currency: row[7] || 'TWD',
       sellerTaxId: row[8] || '',
       sellerName: row[9] || '',
       sellerCategory: row[10] || '',
       items: row[11] || '',
       prizeStatus: row[12] || '',
-      prizeAmount: Number(row[13]) || 0,
+      prizeAmount: parseSheetNumber(row[13]) || 0,
       posted: row[14] === '已入帳',
       postedTxId: row[15] || '',
       accountId: row[16] || '',
       virtualAccountId: row[17] || '',
       note: row[18] || '',
-      fetchedAt: row[19] || '',
+      fetchedAt: parseSheetDateTime(row[19]),
     }))
 }
 
