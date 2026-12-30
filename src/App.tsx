@@ -14,7 +14,6 @@ import { mergeRemoteTransactions } from './lib/merge'
 import { planRecurringPosting } from './lib/recurring'
 import {
   FAMILY_CATEGORY,
-  FAMILY_STATUS_LABELS,
   isNicknameTaken,
   planFamilySync,
 } from './lib/family'
@@ -263,6 +262,16 @@ function generateSecret(): string {
   const bytes = new Uint8Array(32)
   crypto.getRandomValues(bytes)
   return Array.from(bytes, (b) => chars[b % chars.length]).join('')
+}
+
+function BellPlusIcon({ size = 24 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+      <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+      <path d="M12 8v6M9 11h6" />
+    </svg>
+  )
 }
 
 function App() {
@@ -914,8 +923,19 @@ const isForeignToForeignTransfer = (
     for (const inv of cloudInvoices) {
       if (!inv.posted && inv.date) set.add(inv.date)
     }
+    if (config.familyEnabled && config.familyMemberId) {
+      for (const req of familyRequests) {
+        if (
+          req.recipientId === config.familyMemberId &&
+          (req.status === 'pending' || req.status === 'processing') &&
+          req.date
+        ) {
+          set.add(req.date)
+        }
+      }
+    }
     return set
-  }, [cloudInvoices])
+  }, [cloudInvoices, familyRequests, config.familyEnabled, config.familyMemberId])
 
   const monthDays = useMemo(() => {
     const [yStr, mStr] = listMonth.split('-')
@@ -2016,14 +2036,14 @@ const isForeignToForeignTransfer = (
 
 
 
-  // ── 家庭通知帳目 ──────────────────────────────────────────
+  // ── 家庭通知設定 ──────────────────────────────────────────
   const familyPickerApiKey = () =>
     (import.meta.env.VITE_GOOGLE_API_KEY as string | undefined)?.trim() ||
     config.familyPickerApiKey?.trim() ||
     ''
 
   /** 同步家庭通知：讀成員與通知、500 天清理、processing 卡死退回 pending。背景不跳 toast。 */
-  const triggerFamilySync = async (force = false) => {
+  const triggerFamilySync = async (force = false, silent = false) => {
     const cfg = configRef.current
     if (!cfg.familyEnabled || !cfg.familySpreadsheetId.trim()) return
     if (familySyncInFlightRef.current) return
@@ -2039,8 +2059,8 @@ const isForeignToForeignTransfer = (
     }
     familySyncInFlightRef.current = true
     setFamilySyncing(true)
-    const notify = force ? showNotice : logNotice
-    if (force) showNotice({ kind: 'info', text: '家庭通知同步中…' })
+    const notify = force && !silent ? showNotice : logNotice
+    if (force && !silent) showNotice({ kind: 'info', text: '家庭通知同步中…' })
     try {
       const result = await enqueueSync(async () => {
         const sheetId = configRef.current.familySpreadsheetId.trim()
@@ -2301,6 +2321,23 @@ const isForeignToForeignTransfer = (
     }
   }
 
+  const openFamilySend = (prefill?: {
+    type: 'expense' | 'income'
+    amount: number
+    date: string
+    note: string
+  }) => {
+    const others = familyRef.current.members.filter(
+      (m) => m.isActive && m.memberId !== configRef.current.familyMemberId,
+    )
+    setFamilySendRecipientId(others.length === 1 ? others[0].memberId : '')
+    setFamilySendType(prefill?.type ?? 'expense')
+    setFamilySendAmount(prefill ? String(prefill.amount) : '')
+    setFamilySendDate(prefill?.date || getTodayDateString())
+    setFamilySendNote(prefill?.note ?? '')
+    setShowFamilySendModal(true)
+  }
+
   /** 發出家庭通知 */
   const handleSendFamilyRequest = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -2362,44 +2399,6 @@ const isForeignToForeignTransfer = (
       showNotice({ kind: 'success', text: `已通知 ${recipient.displayName} 記帳` })
     } catch (err) {
       showNotice({ kind: 'error', text: err instanceof Error ? err.message : '發出通知失敗' })
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  /** 取消我發出的通知：即時重讀，只有 pending 可取消 */
-  const handleCancelFamilyRequest = async (req: FamilyRequest) => {
-    const activeSession = await ensureGoogleAuthSession()
-    if (!activeSession) {
-      showNotice({ kind: 'error', text: 'Google 授權已過期，請先重新授權' })
-      return
-    }
-    setBusy(true)
-    try {
-      const updated = await enqueueSync(async () => {
-        const sheetId = configRef.current.familySpreadsheetId.trim()
-        const latest = await fetchFamilyRequest(activeSession.accessToken, sheetId, req.requestId)
-        if (!latest) throw new Error('找不到這筆通知，可能已被清理')
-        if (latest.status === 'processing') throw new Error('對方正在入帳，無法取消')
-        if (latest.status === 'accepted') throw new Error('對方已入帳，無法取消')
-        if (latest.status !== 'pending') throw new Error(`此通知已${FAMILY_STATUS_LABELS[latest.status]}，無法取消`)
-        const next: FamilyRequest = {
-          ...latest,
-          status: 'cancelled',
-          handledAt: formatTaipeiDateTime(new Date()),
-          updatedAt: formatTaipeiDateTime(new Date()),
-        }
-        const ok = await updateFamilyRequest(activeSession.accessToken, sheetId, next)
-        if (!ok) throw new Error('取消失敗：共享表中找不到該列，請重新同步')
-        return next
-      })
-      updateFamilyCache(
-        familyRef.current.members,
-        familyRef.current.requests.map((r) => (r.requestId === updated.requestId ? updated : r)),
-      )
-      showNotice({ kind: 'success', text: '已取消通知' })
-    } catch (err) {
-      showNotice({ kind: 'error', text: err instanceof Error ? err.message : '取消失敗' })
     } finally {
       setBusy(false)
     }
@@ -2697,6 +2696,12 @@ const isForeignToForeignTransfer = (
     }, 0)
     return () => window.clearTimeout(timer)
   })
+
+  // 打開設定頁時去家庭共享表抓最新成員與通知（不受 1 小時節流、背景不跳 toast）
+  useEffect(() => {
+    if (tab === 'settings') void triggerFamilySync(true, true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab])
 
   /** 排程主檔 push：經佇列、佇列內讀最新值、成功清 dirty 到送出版本；損壞時凍結 */
   const pushRecurringIfConnected = async (): Promise<boolean> => {
@@ -5765,7 +5770,28 @@ const isForeignToForeignTransfer = (
         >
           <form className="sheet-modal" onSubmit={handleSaveEditedTransaction}>
             <div className="sheet-header">
-              <h2 className="card-title">編輯{TX_TYPE_LABELS[editingTx.type]}紀錄</h2>
+              <h2 className="card-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                編輯{TX_TYPE_LABELS[editingTx.type]}紀錄
+                {config.familyEnabled && config.familyMemberId && editingTx.type !== 'transfer' && (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="通知家人記帳（帶入此筆內容）"
+                    aria-label="通知家人記帳（帶入此筆內容）"
+                    disabled={busy}
+                    onClick={() =>
+                      openFamilySend({
+                        type: editingTx.type === 'income' ? 'income' : 'expense',
+                        amount: Number(editTxAmount) || editingTx.amount,
+                        date: editTxDate || editingTx.date,
+                        note: editTxNote.trim() || editingTx.note,
+                      })
+                    }
+                  >
+                    <BellPlusIcon size={18} />
+                  </button>
+                )}
+              </h2>
               <div className="sheet-header-actions">
                 <button
                   type="button"
@@ -5995,6 +6021,18 @@ const isForeignToForeignTransfer = (
             </div>
           </form>
         </div>
+      )}
+
+      {tab === 'list' && config.familyEnabled && config.familyMemberId && (
+        <button
+          type="button"
+          className="fab-add-btn fab-family-btn"
+          aria-label="通知家人記帳"
+          title="通知家人記帳"
+          onClick={() => openFamilySend()}
+        >
+          <BellPlusIcon size={24} />
+        </button>
       )}
 
       {tab === 'list' && (
@@ -6649,7 +6687,7 @@ const isForeignToForeignTransfer = (
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                  <h2 className="card-title" style={{ marginBottom: 0 }}>家庭通知帳目</h2>
+                  <h2 className="card-title" style={{ marginBottom: 0 }}>家庭通知設定</h2>
                   {config.familyLastSyncAt && (
                     <span className="badge last-sync-badge">
                       上次同步 {formatTaipeiDateTime(new Date(config.familyLastSyncAt)).slice(5, 16)}
@@ -6680,8 +6718,8 @@ const isForeignToForeignTransfer = (
                 <button
                   type="button"
                   className="icon-btn icon-btn-primary"
-                  title="管理家庭通知帳目"
-                  aria-label="管理家庭通知帳目"
+                  title="管理家庭通知設定"
+                  aria-label="管理家庭通知設定"
                   onClick={() => setShowFamilyModal(true)}
                 >
                   <SettingsIcon />
@@ -6769,7 +6807,7 @@ const isForeignToForeignTransfer = (
         <div className="modal-backdrop" role="dialog" aria-modal="true">
           <div className="sheet-modal">
             <div className="sheet-header">
-              <h2 className="card-title">家庭通知帳目</h2>
+              <h2 className="card-title">家庭通知設定</h2>
               <button
                 type="button"
                 className="sheet-close-btn"
@@ -6906,65 +6944,6 @@ const isForeignToForeignTransfer = (
                           {m.displayName}{m.memberId === config.familyMemberId ? '（我）' : ''}
                         </span>
                       ))}
-                    </div>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={busy || !config.familyMemberId}
-                  onClick={() => {
-                    setFamilySendDate(getTodayDateString())
-                    setShowFamilySendModal(true)
-                  }}
-                >
-                  通知家人記帳
-                </button>
-                <div className="field">
-                  <label>我發出的通知</label>
-                  {familyRequests.filter((r) => r.senderId === config.familyMemberId).length === 0 ? (
-                    <p className="helper">尚無發出的通知。</p>
-                  ) : (
-                    <div className="tx-list">
-                      {familyRequests
-                        .filter((r) => r.senderId === config.familyMemberId)
-                        .slice(0, 20)
-                        .map((req) => (
-                          <div key={req.requestId} className="tx-item">
-                            <div className="tx-card-body">
-                              <div className="tx-card-head">
-                                <div className="tx-title">
-                                  <span>{req.recipientName}</span>
-                                  <span className={`badge ${req.status === 'pending' ? 'pending' : req.status === 'accepted' ? 'synced' : ''}`}>
-                                    {FAMILY_STATUS_LABELS[req.status]}
-                                  </span>
-                                </div>
-                                <span className={`tx-amount ${req.type}`}>
-                                  {req.type === 'expense' ? '-' : '+'}
-                                  {formatMoney(req.amount, req.currency)}
-                                </span>
-                              </div>
-                              <div className="tx-meta">{req.date}{req.note ? ` · ${req.note}` : ''}</div>
-                            </div>
-                            {req.status === 'pending' && (
-                              <button
-                                type="button"
-                                className="btn btn-outline btn-sm"
-                                disabled={busy}
-                                onClick={() =>
-                                  askConfirm(
-                                    '取消通知？',
-                                    `確定要取消給 ${req.recipientName} 的通知嗎？`,
-                                    '確定取消',
-                                    () => void handleCancelFamilyRequest(req),
-                                  )
-                                }
-                              >
-                                取消
-                              </button>
-                            )}
-                          </div>
-                        ))}
                     </div>
                   )}
                 </div>
