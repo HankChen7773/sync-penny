@@ -239,13 +239,6 @@ const ManualIcon = () => (
     <path d="M4 3l7.5 18 2.3-7.2L21 11.5z" />
   </svg>
 )
-const SaveIcon = () => (
-  <svg {...iconProps}>
-    <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
-    <path d="M17 21v-8H7v8M7 3v5h8" />
-  </svg>
-)
-
 const SettingsIcon = () => (
   <svg {...iconProps}>
     <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3" />
@@ -264,6 +257,13 @@ const InfoIcon = () => (
   <svg {...iconProps}>
     <circle cx="12" cy="12" r="10" />
     <path d="M12 16v-4M12 8h.01" />
+  </svg>
+)
+
+const KeyIcon = () => (
+  <svg {...iconProps}>
+    <circle cx="7.5" cy="15.5" r="4.5" />
+    <path d="m11 12 9.5-9.5M17 6l3 3M14 9l2.5 2.5" />
   </svg>
 )
 
@@ -357,7 +357,9 @@ function App() {
   const [invoiceTokenInput, setInvoiceTokenInput] = useState('')
   const [invoiceKeyInput, setInvoiceKeyInput] = useState('')
   const [adminTokenInput, setAdminTokenInput] = useState('')
-  const [generatedAdminToken, setGeneratedAdminToken] = useState('')
+  const [syncTokenGenerated, setSyncTokenGenerated] = useState(false)
+  const [adminTokenGenerated, setAdminTokenGenerated] = useState(false)
+  const prevAdminTokenRef = useRef('')
   const invoiceSyncInFlightRef = useRef(false)
   const [invoiceSyncing, setInvoiceSyncing] = useState(false)
   const [authSession, setAuthSession] = useState<AuthSession | null>(() => loadAuthSession())
@@ -1669,6 +1671,12 @@ const isForeignToForeignTransfer = (
       if (remoteKeySetAt && remoteKeySetAt !== remoteKeySetAtRaw) {
         appConfigPatch.invoiceKeySetAt = remoteKeySetAt
       }
+      const remoteAdminSetAt = remoteAppConfig.invoiceAdminSetAt?.trim() || ''
+      if (remoteAdminSetAt && remoteAdminSetAt !== configRef.current.invoiceAdminSetAt) {
+        updateConfig({ invoiceAdminSetAt: remoteAdminSetAt })
+      } else if (!remoteAdminSetAt && configRef.current.invoiceAdminSetAt) {
+        appConfigPatch.invoiceAdminSetAt = configRef.current.invoiceAdminSetAt
+      }
       if (Object.keys(appConfigPatch).length > 0) {
         void syncAppConfigToSheet(
           activeSession.accessToken,
@@ -1841,26 +1849,6 @@ const isForeignToForeignTransfer = (
     }
   }
 
-  const handleSaveInvoiceUrl = async () => {
-    const nextUrl = invoiceScriptUrlInput.trim()
-    if (!nextUrl) {
-      showNotice({ kind: 'error', text: '請輸入 Web App URL' })
-      return
-    }
-    if (!isValidScriptUrl(nextUrl)) {
-      showNotice({ kind: 'error', text: 'Web App URL 格式不正確（應為 script.google.com/macros/s/.../exec）' })
-      return
-    }
-    updateConfig({ invoiceScriptUrl: nextUrl })
-    setInvoiceScriptUrlInput('')
-    const written = await writeAppConfigToSheet({ invoiceScriptUrl: nextUrl })
-    if (written) {
-      showNotice({ kind: 'success', text: 'Web App URL 已儲存並寫入試算表' })
-    } else if (!configRef.current.spreadsheetId.trim()) {
-      showNotice({ kind: 'success', text: 'Web App URL 已儲存於本機（尚未連結試算表）' })
-    }
-  }
-
   const postToScript = async (payload: Record<string, unknown>) => {
     const url = invoiceScriptUrlInput.trim() || configRef.current.invoiceScriptUrl?.trim()
     if (!url || !isValidScriptUrl(url)) throw new Error('Web App URL 未設定或格式不正確')
@@ -1875,86 +1863,73 @@ const isForeignToForeignTransfer = (
     return data
   }
 
-  /** 換同步密鑰：前端產生長隨機，需管理密鑰授權（首次啟用以舊密鑰授權設定管理密鑰） */
-  const handleRotateSyncToken = async () => {
-    const adminToken = adminTokenInput.trim()
-    if (!adminToken && !generatedAdminToken) {
-      showNotice({ kind: 'error', text: '請先輸入管理密鑰（首次啟用請先產生管理密鑰並保管）' })
+  /** 雲端發票整合儲存：有輸入的欄位才處理；產生的密鑰寫入 Apps Script，手動輸入的同步密鑰只存本機 */
+  const handleSaveInvoiceSettings = async () => {
+    const nextUrl = invoiceScriptUrlInput.trim()
+    const syncInput = invoiceTokenInput.trim()
+    const adminInput = adminTokenInput.trim()
+    const keyInput = invoiceKeyInput.trim()
+    if (nextUrl && !isValidScriptUrl(nextUrl)) {
+      showNotice({ kind: 'error', text: 'Web App URL 格式不正確（應為 script.google.com/macros/s/.../exec）' })
+      return
+    }
+    if (keyInput && !keyInput.startsWith('inv_')) {
+      showNotice({ kind: 'error', text: '發票金鑰格式不正確（應為 inv_ 開頭）' })
+      return
+    }
+    if (!nextUrl && !syncInput && !adminTokenGenerated && !keyInput) {
+      showNotice({ kind: 'info', text: '沒有需要儲存的變更' })
       return
     }
     setBusy(true)
+    const done: string[] = []
     try {
-      if (generatedAdminToken) {
+      if (nextUrl) {
+        updateConfig({ invoiceScriptUrl: nextUrl })
+        await writeAppConfigToSheet({ invoiceScriptUrl: nextUrl })
+        done.push('Web App URL')
+      }
+      // 產生的管理密鑰寫入 Apps Script（首次以舊同步密鑰授權，換新以先前輸入的現有管理密鑰授權）
+      if (adminTokenGenerated) {
         await postToScript({
           token: configRef.current.invoiceTriggerToken,
+          adminToken: prevAdminTokenRef.current,
           action: 'setAdminToken',
-          newToken: generatedAdminToken,
+          newToken: adminInput,
         })
+        const adminSetAt = formatTaipeiDateTime(new Date())
+        updateConfig({ invoiceAdminSetAt: adminSetAt })
+        void writeAppConfigToSheet({ invoiceAdminSetAt: adminSetAt }, true)
+        done.push('管理密鑰')
       }
-      const nextToken = generateSecret()
-      await postToScript({
-        adminToken: adminToken || generatedAdminToken,
-        action: 'setSyncToken',
-        newToken: nextToken,
-      })
-      updateConfig({ invoiceTriggerToken: nextToken })
+      const effectiveAdmin = adminInput
+      if (syncInput && syncTokenGenerated) {
+        if (!effectiveAdmin) throw new Error('換同步密鑰需輸入或產生管理密鑰')
+        await postToScript({ adminToken: effectiveAdmin, action: 'setSyncToken', newToken: syncInput })
+        updateConfig({ invoiceTriggerToken: syncInput })
+        done.push('同步密鑰')
+      } else if (syncInput) {
+        updateConfig({ invoiceTriggerToken: syncInput })
+        done.push('同步密鑰')
+      }
+      if (keyInput) {
+        if (!effectiveAdmin) throw new Error('換發票金鑰需輸入或產生管理密鑰')
+        await postToScript({ adminToken: effectiveAdmin, action: 'setKey', key: keyInput })
+        const keySetAt = formatTaipeiDateTime(new Date())
+        updateConfig({ invoiceKeySetAt: keySetAt })
+        void writeAppConfigToSheet({ invoiceKeySetAt: keySetAt }, true)
+        done.push('發票金鑰')
+      }
+      setInvoiceScriptUrlInput('')
       setInvoiceTokenInput('')
       setAdminTokenInput('')
-      setGeneratedAdminToken('')
-      showNotice({ kind: 'success', text: '同步密鑰已更新（舊密鑰已失效）' })
-    } catch (err) {
-      showNotice({ kind: 'error', text: err instanceof Error ? err.message : '同步密鑰更新失敗' })
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const handleSaveInvoiceToken = () => {
-    const nextToken = invoiceTokenInput.trim()
-    if (!nextToken) {
-      showNotice({ kind: 'error', text: '請輸入密鑰' })
-      return
-    }
-    updateConfig({ invoiceTriggerToken: nextToken })
-    setInvoiceTokenInput('')
-    showNotice({ kind: 'success', text: '觸發密鑰已儲存' })
-  }
-
-  const handleUpdateInvoiceKey = async () => {
-    const url = invoiceScriptUrlInput.trim() || configRef.current.invoiceScriptUrl?.trim()
-    const adminToken = adminTokenInput.trim()
-    const key = invoiceKeyInput.trim()
-    if (!url) {
-      showNotice({ kind: 'error', text: '尚未設定 Web App URL，請先在上方欄位輸入並存檔' })
-      return
-    }
-    if (!adminToken && !generatedAdminToken) {
-      showNotice({ kind: 'error', text: '換發票金鑰需輸入管理密鑰' })
-      return
-    }
-    if (!key.startsWith('inv_')) {
-      showNotice({ kind: 'error', text: '金鑰格式不正確（應為 inv_ 開頭）' })
-      return
-    }
-    setBusy(true)
-    try {
-      if (generatedAdminToken) {
-        await postToScript({
-          token: configRef.current.invoiceTriggerToken,
-          action: 'setAdminToken',
-          newToken: generatedAdminToken,
-        })
-      }
-      await postToScript({ adminToken: adminToken || generatedAdminToken, action: 'setKey', key })
-      const keySetAt = formatTaipeiDateTime(new Date())
-      updateConfig({ invoiceKeySetAt: keySetAt })
-      void writeAppConfigToSheet({ invoiceKeySetAt: keySetAt }, true)
       setInvoiceKeyInput('')
-      setAdminTokenInput('')
-      setGeneratedAdminToken('')
-      showNotice({ kind: 'success', text: '發票金鑰已更新至 Apps Script' })
+      setSyncTokenGenerated(false)
+      setAdminTokenGenerated(false)
+      prevAdminTokenRef.current = ''
+      showNotice({ kind: 'success', text: `已儲存：${done.join('、')}` })
     } catch (err) {
-      showNotice({ kind: 'error', text: err instanceof Error ? err.message : '金鑰更新失敗' })
+      showNotice({ kind: 'error', text: err instanceof Error ? err.message : '儲存失敗' })
     } finally {
       setBusy(false)
     }
@@ -5800,10 +5775,10 @@ const isForeignToForeignTransfer = (
                 <li>到 script.google.com 建立新的 Apps Script 專案，把專案內的 <code>apps-script/Code.gs</code> 全文貼上取代預設內容。</li>
                 <li>專案設定 → 指令碼屬性，新增兩項：<code>SPREADSHEET_ID</code>（你的 SyncPenny 帳本試算表 ID）、<code>TRIGGER_TOKEN</code>（自己想一串長隨機字元當初始同步密鑰，先記下來）。</li>
                 <li>部署 → 新增部署作業 → 類型選「網頁應用程式」，執行身分選「我」，存取權選「任何人」，部署後複製 Web App URL（結尾是 /exec）。</li>
-                <li>回到本頁點管理，把 Web App URL 貼上並存檔；同步密鑰欄位輸入步驟 2 的 TRIGGER_TOKEN 並存檔。</li>
-                <li>管理密鑰按「產生」，把顯示的密鑰存到密碼管理器保管（不存裝置，遺失只能進 Apps Script 後台手動重置）。</li>
-                <li>按「產生新同步密鑰」完成首次啟用：程式會寫入管理密鑰並換上新同步密鑰，步驟 2 的初始密鑰同時失效。</li>
-                <li>發票金鑰欄位貼上發票存摺 MCP 金鑰，輸入管理密鑰後存檔。</li>
+                <li>回到本頁點管理，把 Web App URL 貼上；同步密鑰欄位輸入步驟 2 的 TRIGGER_TOKEN。</li>
+                <li>管理密鑰按產生 icon，把顯示的密鑰存到密碼管理器保管（不存裝置，遺失只能進 Apps Script 後台手動重置）。</li>
+                <li>同步密鑰也按產生 icon，再按「儲存」完成首次啟用：程式會寫入管理密鑰並換上新同步密鑰，步驟 2 的初始密鑰同時失效。</li>
+                <li>發票金鑰欄位貼上發票存摺 MCP 金鑰，輸入管理密鑰後按「儲存」。</li>
                 <li>按同步 icon 測試，成功後設定完成。之後換發票金鑰或換同步密鑰，都要輸入管理密鑰。</li>
               </ol>
               <p className="helper" style={{ marginTop: '12px' }}>
@@ -5834,26 +5809,13 @@ const isForeignToForeignTransfer = (
           </p>
           <div className="field">
             <label htmlFor="invoice-script-url">Apps Script Web App URL</label>
-            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-              <input
-                id="invoice-script-url"
-                className="input"
-                style={{ flex: 1, minWidth: 0 }}
-                placeholder={config.invoiceScriptUrl ? '已設定（重新輸入存檔可更新）' : '未設定（重新輸入存檔可更新）'}
-                value={invoiceScriptUrlInput}
-                onChange={(e) => setInvoiceScriptUrlInput(e.target.value)}
-              />
-              <button
-                type="button"
-                className="icon-btn icon-btn-primary field-save-btn"
-                title="儲存 Web App URL"
-                aria-label="儲存 Web App URL"
-                disabled={busy || !invoiceScriptUrlInput.trim()}
-                onClick={() => void handleSaveInvoiceUrl()}
-              >
-                <SaveIcon />
-              </button>
-            </div>
+            <input
+              id="invoice-script-url"
+              className="input"
+              placeholder={config.invoiceScriptUrl ? '已設定（重新輸入儲存可更新）' : '未設定（重新輸入儲存可更新）'}
+              value={invoiceScriptUrlInput}
+              onChange={(e) => setInvoiceScriptUrlInput(e.target.value)}
+            />
           </div>
           <div className="field">
             <label htmlFor="invoice-trigger-token">同步密鑰</label>
@@ -5862,21 +5824,41 @@ const isForeignToForeignTransfer = (
                 id="invoice-trigger-token"
                 className="input"
                 style={{ flex: 1, minWidth: 0 }}
-                type="password"
-                placeholder={config.invoiceTriggerToken ? '已設定（重新輸入存檔可更新）' : '未設定（重新輸入存檔可更新）'}
+                type={syncTokenGenerated ? 'text' : 'password'}
+                disabled={syncTokenGenerated}
+                placeholder={config.invoiceTriggerToken ? '已設定（重新輸入儲存可更新）' : '未設定（重新輸入儲存可更新）'}
                 value={invoiceTokenInput}
                 onChange={(e) => setInvoiceTokenInput(e.target.value)}
               />
-              <button
-                type="button"
-                className="icon-btn icon-btn-primary field-save-btn"
-                title="儲存觸發密鑰"
-                aria-label="儲存觸發密鑰"
-                disabled={busy || !invoiceTokenInput.trim()}
-                onClick={handleSaveInvoiceToken}
-              >
-                <SaveIcon />
-              </button>
+              {syncTokenGenerated ? (
+                <button
+                  type="button"
+                  className="icon-btn field-save-btn"
+                  title="清除產生的同步密鑰"
+                  aria-label="清除產生的同步密鑰"
+                  disabled={busy}
+                  onClick={() => {
+                    setInvoiceTokenInput('')
+                    setSyncTokenGenerated(false)
+                  }}
+                >
+                  <TrashIcon />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="icon-btn icon-btn-primary field-save-btn"
+                  title="產生新同步密鑰"
+                  aria-label="產生新同步密鑰"
+                  disabled={busy}
+                  onClick={() => {
+                    setInvoiceTokenInput(generateSecret())
+                    setSyncTokenGenerated(true)
+                  }}
+                >
+                  <KeyIcon />
+                </button>
+              )}
             </div>
           </div>
           <div className="field" style={{ marginTop: '12px' }}>
@@ -5886,68 +5868,80 @@ const isForeignToForeignTransfer = (
                 id="admin-token"
                 className="input"
                 style={{ flex: 1, minWidth: 0 }}
-                type="password"
+                type={adminTokenGenerated ? 'text' : 'password'}
+                disabled={adminTokenGenerated}
                 autoComplete="off"
-                placeholder="輸入管理密鑰（首次啟用請按產生並保管）"
+                placeholder={config.invoiceAdminSetAt ? '已設定（換金鑰時輸入）' : '未設定（按產生並保管）'}
                 value={adminTokenInput}
                 onChange={(e) => setAdminTokenInput(e.target.value)}
               />
-              <button
-                type="button"
-                className="btn btn-outline btn-sm"
-                disabled={busy}
-                onClick={() => {
-                  const generated = generateSecret()
-                  setGeneratedAdminToken(generated)
-                  void navigator.clipboard?.writeText(generated).catch(() => {})
-                  showNotice({
-                    kind: 'info',
-                    text: '已產生管理密鑰並複製到剪貼簿，請存入密碼管理器保管；接著換金鑰或換同步密鑰時會自動啟用',
-                  })
-                }}
-              >
-                產生
-              </button>
+              {adminTokenGenerated ? (
+                <button
+                  type="button"
+                  className="icon-btn field-save-btn"
+                  title="清除產生的管理密鑰"
+                  aria-label="清除產生的管理密鑰"
+                  disabled={busy}
+                  onClick={() => {
+                    setAdminTokenInput('')
+                    setAdminTokenGenerated(false)
+                    prevAdminTokenRef.current = ''
+                  }}
+                >
+                  <TrashIcon />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="icon-btn icon-btn-primary field-save-btn"
+                  title="產生新管理密鑰"
+                  aria-label="產生新管理密鑰"
+                  disabled={busy}
+                  onClick={() => {
+                    const generated = generateSecret()
+                    prevAdminTokenRef.current = adminTokenInput.trim()
+                    setAdminTokenInput(generated)
+                    setAdminTokenGenerated(true)
+                    void navigator.clipboard?.writeText(generated).catch(() => {})
+                    showNotice({
+                      kind: 'info',
+                      text: '已產生管理密鑰並複製到剪貼簿，請存入密碼管理器保管；按儲存後啟用',
+                    })
+                  }}
+                >
+                  <KeyIcon />
+                </button>
+              )}
             </div>
-            {generatedAdminToken && (
-              <p className="helper" style={{ wordBreak: 'break-all' }}>
-                新管理密鑰（請保管，離開此頁後不再顯示）：{generatedAdminToken}
-              </p>
+            {config.invoiceAdminSetAt && !adminTokenGenerated && (
+              <p className="helper">換新管理密鑰：先輸入現有管理密鑰，再按產生。</p>
             )}
-            <button
-              type="button"
-              className="btn btn-outline btn-sm"
-              style={{ marginTop: '6px' }}
-              disabled={busy}
-              onClick={() => void handleRotateSyncToken()}
-            >
-              產生新同步密鑰
-            </button>
           </div>
           <div className="field" style={{ marginTop: '12px' }}>
             <label htmlFor="invoice-key">發票金鑰</label>
-            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-              <input
-                id="invoice-key"
-                className="input"
-                style={{ flex: 1, minWidth: 0 }}
-                type="password"
-                placeholder={config.invoiceKeySetAt ? '已設定（重新輸入存檔可更新）' : '未設定（重新輸入存檔可更新）'}
-                value={invoiceKeyInput}
-                onChange={(e) => setInvoiceKeyInput(e.target.value)}
-              />
-              <button
-                type="button"
-                className="icon-btn icon-btn-primary field-save-btn"
-                title="儲存發票金鑰至 Apps Script"
-                aria-label="儲存發票金鑰至 Apps Script"
-                disabled={busy || !invoiceKeyInput.trim()}
-                onClick={() => void handleUpdateInvoiceKey()}
-              >
-                <SaveIcon />
-              </button>
-            </div>
+            <input
+              id="invoice-key"
+              className="input"
+              type="password"
+              placeholder={config.invoiceKeySetAt ? '已設定（重新輸入儲存可更新）' : '未設定（重新輸入儲存可更新）'}
+              value={invoiceKeyInput}
+              onChange={(e) => setInvoiceKeyInput(e.target.value)}
+            />
           </div>
+          <button
+            type="button"
+            className="btn btn-primary"
+            style={{ marginTop: '16px', width: '100%' }}
+            disabled={
+              busy ||
+              !(config.invoiceScriptUrl || invoiceScriptUrlInput.trim()) ||
+              !(config.invoiceTriggerToken || invoiceTokenInput.trim()) ||
+              !(config.invoiceAdminSetAt || adminTokenInput.trim())
+            }
+            onClick={() => void handleSaveInvoiceSettings()}
+          >
+            儲存
+          </button>
           </div>
         </div>
       )}

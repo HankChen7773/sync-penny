@@ -125,6 +125,7 @@ export interface SyncConfig {
   invoiceTriggerToken: string
   invoiceLastSyncAt: string
   invoiceKeySetAt: string
+  invoiceAdminSetAt: string
 }
 
 export const ACCOUNT_TYPE_LABELS: Record<AccountType, string> = {
