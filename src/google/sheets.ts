@@ -1313,7 +1313,7 @@ export async function fetchAllSheetData(
   spreadsheetId: string,
   names: SheetTabNames,
 ): Promise<PulledSheetData> {
-  await ensureSheetTabsExist(accessToken, spreadsheetId, [
+  const created = await ensureSheetTabsExist(accessToken, spreadsheetId, [
     names.sheetName,
     names.accountsSheetName,
     names.categoriesSheetName,
@@ -1358,7 +1358,7 @@ export const FAMILY_REQUEST_HEADERS = [
 
 /** 確保家庭共享表的兩個分頁與表頭存在 */
 export async function ensureFamilyTabs(accessToken: string, spreadsheetId: string): Promise<void> {
-  const created = await ensureSheetTabsExist(accessToken, spreadsheetId, [
+  await ensureSheetTabsExist(accessToken, spreadsheetId, [
     FAMILY_MEMBERS_TAB,
     FAMILY_REQUESTS_TAB,
   ])
