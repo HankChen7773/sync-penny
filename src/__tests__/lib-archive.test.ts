@@ -93,23 +93,28 @@ describe('archiveProblems', () => {
     expect(archiveProblems(virtA, agg, [rule({ id: 'r1', virtualAccountId: 'virt-a' })])).toEqual([])
   })
 
-  // 現況紀錄（第三輪第 8 項淨額抵銷，已知未修）：
-  // 虛擬分配依幣別加總後才比零，個別標籤正負抵銷可通過封存檢查。
-  it('現況紀錄：同幣別虛擬 A +100、B -100 淨額抵銷，實體可封存', () => {
+  // 第三輪第 8 項淨額抵銷已修：逐組檢查，個別標籤正負不得抵銷。
+  it('同幣別虛擬 A +100、B -100 不抵銷，實體不可封存', () => {
     const agg = computeAggregates([cash, virtA, virtB], [], [
       tx({ accountId: 'cash', type: 'income', amount: 100, virtualAccountId: 'virt-a' }),
       tx({ accountId: 'cash', type: 'expense', amount: 100, virtualAccountId: 'virt-b' }),
     ])
-    expect(archiveProblems(cash, agg, [])).toEqual([])
+    expect(archiveProblems(cash, agg, [])).toEqual([
+      '虛擬分配 TWD $100 未歸零',
+      '虛擬分配 TWD -$100 未歸零',
+    ])
   })
 
-  it('現況紀錄：同一虛擬跨實體 +100/-100 淨額抵銷，虛擬可封存', () => {
+  it('同一虛擬跨實體 +100/-100 不抵銷，虛擬不可封存', () => {
     const bank = acc({ id: 'bank2', name: '銀行' })
     const agg = computeAggregates([cash, bank, virtA], [], [
       tx({ accountId: 'cash', type: 'income', amount: 100, virtualAccountId: 'virt-a' }),
       tx({ accountId: 'bank2', type: 'expense', amount: 100, virtualAccountId: 'virt-a' }),
     ])
-    expect(archiveProblems(virtA, agg, [])).toEqual([])
+    expect(archiveProblems(virtA, agg, [])).toEqual([
+      'TWD 餘額 -$100 未歸零',
+      'TWD 餘額 $100 未歸零',
+    ])
   })
 })
 
