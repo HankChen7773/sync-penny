@@ -1350,7 +1350,7 @@ export async function fetchAllSheetData(
 // ── 家庭通知帳目（共享試算表） ──────────────────────────────
 export const FAMILY_MEMBERS_TAB = 'FamilyMembers'
 export const FAMILY_REQUESTS_TAB = 'FamilyRequests'
-export const FAMILY_MEMBER_HEADERS = ['成員ID', '暱稱', '加入時間', '啟用']
+export const FAMILY_MEMBER_HEADERS = ['成員ID', '暱稱', '加入時間', '啟用', '帳本試算表ID']
 export const FAMILY_REQUEST_HEADERS = [
   '通知ID', '發出人ID', '發出人', '接收人ID', '接收人', '日期', '類型', '金額',
   '幣別', '備註', '狀態', '發出時間', '處理時間', '入帳交易ID', '更新時間',
@@ -1362,9 +1362,8 @@ export async function ensureFamilyTabs(accessToken: string, spreadsheetId: strin
     FAMILY_MEMBERS_TAB,
     FAMILY_REQUESTS_TAB,
   ])
-  if (created.has(FAMILY_MEMBERS_TAB)) {
-    await writeHeaderRow(accessToken, spreadsheetId, FAMILY_MEMBERS_TAB, FAMILY_MEMBER_HEADERS)
-  }
+  // 表頭每次確保（舊表補上帳本試算表ID欄），只寫第一列不動資料
+  await writeHeaderRow(accessToken, spreadsheetId, FAMILY_MEMBERS_TAB, FAMILY_MEMBER_HEADERS)
   if (created.has(FAMILY_REQUESTS_TAB)) {
     await writeHeaderRow(accessToken, spreadsheetId, FAMILY_REQUESTS_TAB, FAMILY_REQUEST_HEADERS)
   }
@@ -1420,6 +1419,7 @@ function parseFamilyMembers(rows: string[][]): FamilyMember[] {
       displayName: row[1]?.trim() || '',
       joinedAt: parseSheetDateTime(row[2]),
       isActive: String(row[3] ?? 'TRUE').toUpperCase() !== 'FALSE',
+      ledgerSpreadsheetId: row[4]?.trim() || '',
     }))
 }
 
@@ -1465,7 +1465,7 @@ export async function fetchFamilyData(
 ): Promise<{ members: FamilyMember[]; requests: FamilyRequest[] }> {
   await ensureFamilyTabs(accessToken, spreadsheetId)
   const [memberRows, requestRows] = await batchGetValues(accessToken, spreadsheetId, [
-    `${FAMILY_MEMBERS_TAB}!A2:D`,
+    `${FAMILY_MEMBERS_TAB}!A2:E`,
     `${FAMILY_REQUESTS_TAB}!A2:O`,
   ])
   return { members: parseFamilyMembers(memberRows), requests: parseFamilyRequests(requestRows) }
@@ -1496,8 +1496,9 @@ export async function appendFamilyMember(
   spreadsheetId: string,
   member: FamilyMember,
 ): Promise<void> {
-  await appendRows(accessToken, spreadsheetId, FAMILY_MEMBERS_TAB, 'D', [[
-    member.memberId, member.displayName, member.joinedAt, member.isActive ? 'TRUE' : 'FALSE',
+  await appendRows(accessToken, spreadsheetId, FAMILY_MEMBERS_TAB, 'E', [[
+    member.memberId, member.displayName, member.joinedAt,
+    member.isActive ? 'TRUE' : 'FALSE', member.ledgerSpreadsheetId,
   ]])
 }
 
@@ -1583,4 +1584,36 @@ export async function deleteFamilyRequests(
       }),
     }),
   )
+}
+
+
+/** 更新成員整列（改暱稱、補綁帳本 ID 用）；找不到回 false */
+export async function updateFamilyMember(
+  accessToken: string,
+  spreadsheetId: string,
+  member: FamilyMember,
+): Promise<boolean> {
+  const idRows = await getValues(accessToken, spreadsheetId, `${FAMILY_MEMBERS_TAB}!A2:A`)
+  const idx = idRows.findIndex((r) => r[0] === member.memberId)
+  if (idx === -1) return false
+  const rowNumber = idx + 2
+  const range = `${FAMILY_MEMBERS_TAB}!A${rowNumber}:E${rowNumber}`
+  await parseGoogleResponse(
+    await googleFetch(
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=RAW`,
+      {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          range,
+          majorDimension: 'ROWS',
+          values: [[
+            member.memberId, member.displayName, member.joinedAt,
+            member.isActive ? 'TRUE' : 'FALSE', member.ledgerSpreadsheetId,
+          ]],
+        }),
+      },
+    ),
+  )
+  return true
 }

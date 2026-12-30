@@ -61,6 +61,7 @@ import {
   deleteFamilyRequests,
   fetchFamilyData,
   fetchFamilyRequest,
+  updateFamilyMember,
   updateFamilyRequest,
 } from './google/sheets'
 import {
@@ -2049,6 +2050,24 @@ const isForeignToForeignTransfer = (
           throw new Error('你對家庭共享試算表沒有編輯權限，請請建立者分享編輯權限給你')
         }
         const { members, requests } = await fetchFamilyData(activeSession.accessToken, sheetId)
+        // 身份綁定：以個人帳本試算表 ID 認定本人，一個帳號一位成員、不可選擇冒充
+        const myLedgerId = configRef.current.spreadsheetId.trim()
+        let bound = members.find((m) => myLedgerId && m.ledgerSpreadsheetId === myLedgerId)
+        if (!bound && configRef.current.familyMemberId) {
+          const legacy = members.find(
+            (m) => m.memberId === configRef.current.familyMemberId && !m.ledgerSpreadsheetId,
+          )
+          if (legacy && myLedgerId) {
+            bound = { ...legacy, ledgerSpreadsheetId: myLedgerId }
+            await updateFamilyMember(activeSession.accessToken, sheetId, bound)
+            const idx = members.findIndex((m) => m.memberId === bound!.memberId)
+            if (idx >= 0) members[idx] = bound
+          }
+        }
+        if (bound && bound.memberId !== configRef.current.familyMemberId) {
+          updateConfig({ familyMemberId: bound.memberId })
+          void writeAppConfigToSheet({ familyMemberId: bound.memberId }, true)
+        }
         const plan = planFamilySync(requests, new Date())
         if (plan.deleteIds.length > 0) {
           await deleteFamilyRequests(activeSession.accessToken, sheetId, plan.deleteIds)
@@ -2166,7 +2185,7 @@ const isForeignToForeignTransfer = (
         familyPickerApiKey: apiKey,
       })
       updateFamilyCache([], [])
-      showNotice({ kind: 'success', text: '已連結家庭共享試算表，請選擇或加入你的成員身分' })
+      showNotice({ kind: 'success', text: '已連結家庭共享試算表，請輸入暱稱加入成員' })
       void writeAppConfigToSheet(
         {
           familySpreadsheetId: picked.spreadsheetId,
@@ -2202,6 +2221,11 @@ const isForeignToForeignTransfer = (
         const access = await checkSpreadsheetEditAccess(activeSession.accessToken, sheetId)
         if (!access.canEdit) throw new Error('你對家庭共享試算表沒有編輯權限，無法加入')
         const { members, requests } = await fetchFamilyData(activeSession.accessToken, sheetId)
+        const myLedgerId = configRef.current.spreadsheetId.trim()
+        if (!myLedgerId) throw new Error('尚未連結個人帳本，無法綁定成員身份')
+        if (members.some((m) => m.ledgerSpreadsheetId === myLedgerId)) {
+          throw new Error('這個帳號已經是家庭成員，一個帳號只能有一個暱稱；要改名請用修改暱稱')
+        }
         if (isNicknameTaken(members, nickname)) {
           throw new Error('此暱稱已被使用，請換一個')
         }
@@ -2210,6 +2234,7 @@ const isForeignToForeignTransfer = (
           displayName: nickname,
           joinedAt: formatTaipeiDateTime(new Date()),
           isActive: true,
+          ledgerSpreadsheetId: myLedgerId,
         }
         await appendFamilyMember(activeSession.accessToken, sheetId, joined)
         updateFamilyCache([...members, joined], requests)
@@ -2226,9 +2251,54 @@ const isForeignToForeignTransfer = (
     }
   }
 
-  const handleSelectFamilyMember = (memberId: string) => {
-    updateConfig({ familyMemberId: memberId })
-    void writeAppConfigToSheet({ familyMemberId: memberId }, true)
+  /** 修改我的暱稱：身份以帳本綁定認定，只能改本人暱稱、不可重複 */
+  const handleRenameFamilyMember = async () => {
+    const nickname = familyNicknameInput.trim()
+    if (!nickname) {
+      showNotice({ kind: 'error', text: '請輸入新暱稱' })
+      return
+    }
+    const activeSession = await ensureGoogleAuthSession()
+    if (!activeSession || !configRef.current.familySpreadsheetId.trim()) {
+      showNotice({ kind: 'error', text: 'Google 授權已過期或尚未連結家庭共享試算表' })
+      return
+    }
+    setBusy(true)
+    try {
+      const renamed = await enqueueSync(async () => {
+        const sheetId = configRef.current.familySpreadsheetId.trim()
+        const access = await checkSpreadsheetEditAccess(activeSession.accessToken, sheetId)
+        if (!access.canEdit) throw new Error('你對家庭共享試算表沒有編輯權限，無法修改')
+        const { members, requests } = await fetchFamilyData(activeSession.accessToken, sheetId)
+        const myLedgerId = configRef.current.spreadsheetId.trim()
+        const me =
+          members.find((m) => myLedgerId && m.ledgerSpreadsheetId === myLedgerId) ||
+          members.find((m) => m.memberId === configRef.current.familyMemberId)
+        if (!me) throw new Error('找不到你的成員身分，請先加入家庭成員')
+        if (isNicknameTaken(members, nickname, me.memberId)) {
+          throw new Error('此暱稱已被使用，請換一個')
+        }
+        const next: FamilyMember = {
+          ...me,
+          displayName: nickname,
+          ledgerSpreadsheetId: me.ledgerSpreadsheetId || myLedgerId,
+        }
+        const ok = await updateFamilyMember(activeSession.accessToken, sheetId, next)
+        if (!ok) throw new Error('修改失敗：共享表中找不到你的成員列，請重新同步')
+        updateFamilyCache(
+          members.map((m) => (m.memberId === next.memberId ? next : m)),
+          requests,
+        )
+        return next
+      })
+      updateConfig({ familyMemberId: renamed.memberId })
+      setFamilyNicknameInput('')
+      showNotice({ kind: 'success', text: `暱稱已修改為：${renamed.displayName}` })
+    } catch (err) {
+      showNotice({ kind: 'error', text: err instanceof Error ? err.message : '修改暱稱失敗' })
+    } finally {
+      setBusy(false)
+    }
   }
 
   /** 發出家庭通知 */
@@ -2239,7 +2309,7 @@ const isForeignToForeignTransfer = (
     const recipient = familyRef.current.members.find((m) => m.memberId === familySendRecipientId)
     const parsedAmount = round2(Number(familySendAmount))
     if (!me) {
-      showNotice({ kind: 'error', text: '請先在家庭通知設定選擇或加入你的成員身分' })
+      showNotice({ kind: 'error', text: '請先在家庭通知設定輸入暱稱加入成員' })
       return
     }
     if (!recipient || !recipient.isActive) {
@@ -6592,7 +6662,7 @@ const isForeignToForeignTransfer = (
                     : !config.familySpreadsheetId
                       ? '未連結家庭共享試算表'
                       : !config.familyMemberId
-                        ? '已連結，尚未選擇成員身分'
+                        ? '已連結，尚未加入成員'
                         : `已啟用 · ${familyMembers.find((m) => m.memberId === config.familyMemberId)?.displayName || ''}`}
                 </p>
               </div>
@@ -6792,45 +6862,39 @@ const isForeignToForeignTransfer = (
             )}
             {config.familySpreadsheetId && (
               <>
-                <div className="field">
-                  <label htmlFor="family-me">我是誰</label>
-                  <select
-                    id="family-me"
-                    className="select"
-                    value={config.familyMemberId}
-                    onChange={(e) => handleSelectFamilyMember(e.target.value)}
-                  >
-                    <option value="">尚未選擇</option>
-                    {familyMembers.map((m) => (
-                      <option key={m.memberId} value={m.memberId}>
-                        {m.displayName}{m.isActive ? '' : '（停用）'}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="field">
-                  <label htmlFor="family-nickname">加入成員（暱稱不可重複）</label>
-                  <div style={{ display: 'flex', gap: '6px' }}>
-                    <input
-                      id="family-nickname"
-                      className="input"
-                      type="text"
-                      maxLength={24}
-                      placeholder="你的暱稱"
-                      value={familyNicknameInput}
-                      onChange={(e) => setFamilyNicknameInput(e.target.value)}
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      style={{ flex: '0 0 auto' }}
-                      disabled={busy || !familyNicknameInput.trim()}
-                      onClick={() => void handleJoinFamilyMember()}
-                    >
-                      加入
-                    </button>
-                  </div>
-                </div>
+                {(() => {
+                  const me = familyMembers.find((m) => m.memberId === config.familyMemberId)
+                  return (
+                    <div className="field">
+                      <label>{me ? `我的暱稱：${me.displayName}` : '加入家庭成員'}</label>
+                      <p className="helper" style={{ margin: '0 0 6px' }}>
+                        一個帳號只能有一個暱稱，身份綁定你的帳本、不可選擇他人身分；暱稱可隨時修改、不可與家人重複。
+                      </p>
+                      <div style={{ display: 'flex', gap: '6px' }}>
+                        <input
+                          id="family-nickname"
+                          className="input"
+                          type="text"
+                          maxLength={24}
+                          placeholder={me ? '輸入新暱稱' : '你的暱稱'}
+                          value={familyNicknameInput}
+                          onChange={(e) => setFamilyNicknameInput(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          style={{ flex: '0 0 auto' }}
+                          disabled={busy || !familyNicknameInput.trim()}
+                          onClick={() =>
+                            void (me ? handleRenameFamilyMember() : handleJoinFamilyMember())
+                          }
+                        >
+                          {me ? '修改暱稱' : '加入'}
+                        </button>
+                      </div>
+                    </div>
+                  )
+                })()}
                 <div className="field">
                   <label>家庭成員（{familyMembers.length}）</label>
                   {familyMembers.length === 0 ? (

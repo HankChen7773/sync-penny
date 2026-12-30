@@ -12,6 +12,7 @@ const member = (id: string, name: string): FamilyMember => ({
   displayName: name,
   joinedAt: '2026-12-30 22:00:00',
   isActive: true,
+  ledgerSpreadsheetId: '',
 })
 
 const req = (patch: Partial<FamilyRequest>): FamilyRequest => ({

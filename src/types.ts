@@ -118,6 +118,8 @@ export interface FamilyMember {
   displayName: string
   joinedAt: string
   isActive: boolean
+  /** 綁定的個人帳本試算表 ID：一個帳號只能對應一位成員，身份由此認定、不可選擇冒充 */
+  ledgerSpreadsheetId: string
 }
 
 export interface FamilyRequest {
