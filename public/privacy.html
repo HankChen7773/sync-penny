@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SyncPenny 隱私權政策</title>
+    <style>
+      body { font-family: -apple-system, "Segoe UI", "Noto Sans TC", sans-serif; line-height: 1.8; max-width: 760px; margin: 0 auto; padding: 32px 20px 64px; color: #1a2233; }
+      h1 { font-size: 1.6rem; } h2 { font-size: 1.15rem; margin-top: 2em; }
+      .updated { color: #5b6b82; font-size: 0.9rem; }
+    </style>
+  </head>
+  <body>
+    <h1>SyncPenny 隱私權政策</h1>
+    <p class="updated">最後更新：2026 年 12 月 30 日</p>
+
+    <p>SyncPenny 是一款個人記帳網頁應用程式（PWA）。本政策說明 SyncPenny 如何處理你的資料。</p>
+
+    <h2>資料儲存在哪裡</h2>
+    <p>
+      SyncPenny 沒有自己的伺服器，也不建立使用者帳號資料庫。你的記帳資料（交易、帳戶、分類、固定排程等）
+      儲存在你自己的 Google 試算表中，以及你裝置瀏覽器的本機儲存空間（localStorage）作為快取。
+      開發者無法存取你的試算表或記帳內容。
+    </p>
+
+    <h2>Google 帳戶授權</h2>
+    <p>
+      SyncPenny 使用 Google 登入，僅請求 <code>drive.file</code> 權限：
+      只能存取由 SyncPenny 為你建立的試算表，或你透過 Google 檔案選擇器主動選取的檔案。
+      SyncPenny 無法讀取你 Google 雲端硬碟中的其他檔案。
+      存取權杖（access token）只保存在你裝置的記憶體中，不會傳送給開發者或第三方。
+    </p>
+
+    <h2>選用功能</h2>
+    <ul>
+      <li>
+        <strong>雲端發票同步</strong>：若你自行設定，SyncPenny 會透過你自己部署的 Google Apps Script
+        向你指定的發票服務撈取發票資料，寫入你自己的試算表。相關金鑰由你自行保管，不會傳送給開發者。
+      </li>
+      <li>
+        <strong>家庭通知帳目</strong>：若你自行啟用，通知內容會寫入你與家人共享的試算表；
+        只有被分享編輯權限的人能存取該表。你的個人帳本不會因此被分享。
+      </li>
+    </ul>
+
+    <h2>我們不做的事</h2>
+    <ul>
+      <li>不收集、不上傳你的記帳資料到任何開發者伺服器（我們沒有伺服器）。</li>
+      <li>不使用廣告、不販售資料、不與第三方分享你的資料。</li>
+      <li>不使用追蹤或分析工具蒐集你的使用行為。</li>
+    </ul>
+
+    <h2>刪除資料</h2>
+    <p>
+      你隨時可以刪除自己 Google 雲端硬碟中的 SyncPenny 試算表，並在 SyncPenny 設定中清除本機快取，
+      即完整刪除所有資料。也可以在 Google 帳戶的「第三方存取權」設定中撤銷 SyncPenny 的授權。
+    </p>
+
+    <h2>政策變更</h2>
+    <p>本政策如有變更，將更新本頁面與「最後更新」日期。</p>
+
+    <h2>聯絡方式</h2>
+    <p>如有隱私相關問題，請透過應用程式發布頁面所列的支援電子郵件與我們聯絡。</p>
+  </body>
+</html>
