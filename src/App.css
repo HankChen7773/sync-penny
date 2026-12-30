@@ -1931,3 +1931,7 @@ button, .badge, .virtual-capsule, .subtitle-badge, .icon-btn, .segmented button 
 .auth-gate-offline {
   font-size: 0.82rem;
 }
+button.status-pill {
+  cursor: pointer;
+  font-family: inherit;
+}

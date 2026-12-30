@@ -3580,13 +3580,25 @@ const isForeignToForeignTransfer = (
                   : 'Google 帳戶設定'}
           </span>
         </div>
-        <span className={`status-pill ${isAuthValid && isSheetConfigured ? 'connected' : 'disconnected'}`}>
+        <button
+          type="button"
+          className={`status-pill ${isAuthValid && isSheetConfigured ? 'connected' : 'disconnected'}`}
+          title={isAuthValid && isSheetConfigured ? 'Google 已連線' : '點擊連線 Google'}
+          onClick={() => {
+            if (isAuthValid && isSheetConfigured) return
+            setAuthGateDismissed(false)
+            void (async () => {
+              const session = await ensureGoogleAuthSession()
+              if (session) void pullFromSheet(true)
+            })()
+          }}
+        >
           {isAuthValid && isSheetConfigured
             ? 'Google 已連線'
             : totalPendingCount > 0
               ? `待同步 ${totalPendingCount} 項`
               : '未連線 Google'}
-        </span>
+        </button>
       </header>
 
       {notice && (
