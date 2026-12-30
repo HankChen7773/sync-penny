@@ -1,33 +1,44 @@
-# SyncPenny 雲端發票同步（Apps Script）設定
+# SyncPenny 雲端發票同步（Apps Script）
 
-金鑰不放在前端、不進 repo，只放在 Apps Script 的指令碼屬性裡。
+`Code.gs` 是部署在使用者自己 Apps Script 專案的中繼程式：前端觸發後，
+它呼叫發票存摺 MCP 撈取載具發票，寫入帳本試算表的 `CloudInvoices` 分頁。
 
-## 一次性設定
+**完整設定步驟見 repo 根目錄 [README.md](../README.md)「雲端發票完整設定步驟」**，
+本檔只記錄密鑰模型與運作方式，避免兩份步驟不一致。
 
-1. 開啟 SyncPenny 帳本 Google Sheet → 擴充功能 → Apps Script。
-   （若因多帳號登入打不開，改到 https://script.google.com 新增獨立專案，
-   並在指令碼屬性多加 `SPREADSHEET_ID` = 帳本試算表 ID，其餘步驟相同。）
-2. 把 `Code.gs` 全部內容貼進編輯器（取代預設的 `myFunction`），存檔。
-3. 左側「專案設定」（齒輪）→「指令碼屬性」→ 新增兩個屬性：
-   - `INVOICE_MCP_KEY`：發票存摺 App 產生的 `inv_` 開頭金鑰
-   - `TRIGGER_TOKEN`：自訂一組觸發密鑰（隨意一串字，SyncPenny 設定頁要填同一組）
-4. 右上「部署」→「新增部署作業」→ 類型選「網頁應用程式」：
-   - 執行身分：**我**
-   - 誰可以存取：**所有人**
-   - 部署後複製 **網頁應用程式 URL**（`https://script.google.com/macros/s/.../exec`）
-5. 回到 SyncPenny → 設定 → 雲端發票同步：貼上 Web App URL 與觸發密鑰，儲存。
+## 密鑰模型（雙密鑰）
 
-## 之後換金鑰（180 天到期）
+金鑰不放在前端、不進 repo、不進試算表，只放在 Apps Script 指令碼屬性：
 
-在發票存摺 App 建立新金鑰後，直接在 SyncPenny 設定頁「更新發票金鑰」貼上即可，
-不用再進 Apps Script 後台（程式會透過觸發密鑰驗證後更新指令碼屬性）。
+| 屬性 | 用途 |
+|---|---|
+| `INVOICE_MCP_KEY` | 發票存摺 App 產生的 `inv_` 開頭金鑰 |
+| `TRIGGER_TOKEN` | 同步密鑰：只能觸發 `sync` 與 `status` 查詢，存裝置本機自動使用 |
+| `ADMIN_TOKEN` | 管理密鑰：換發票金鑰、換同步密鑰、換管理密鑰都要它授權；不存裝置，由使用者保管 |
+| `SPREADSHEET_ID` | 獨立專案（非綁定試算表）時必填，帳本試算表 ID |
+
+- 全新安裝必須先在指令碼屬性手建初始 `TRIGGER_TOKEN`（長隨機字元），
+  前端無法在無密鑰狀態下啟用。首次啟用時以初始同步密鑰授權寫入管理密鑰，
+  隨後同步密鑰被前端產生的新值置換，初始密鑰失效。
+- 同步密鑰外洩也換不了任何金鑰；管理密鑰遺失只能進 Apps Script 後台
+  手動重置指令碼屬性。
+- action 白名單只收 `sync`／`status`／`setKey`／`setSyncToken`／`setAdminToken`；
+  認證失敗 10 分鐘窗口內達 10 次即鎖定拒絕。
+
+## 換金鑰
+
+發票金鑰到期或要換同步／管理密鑰，都在 SyncPenny 設定頁操作，
+輸入管理密鑰授權即可，不用再進 Apps Script 後台改屬性。
 
 ## 運作方式
 
-- 進入 SyncPenny 服務時（已設定 URL 與密鑰、且距上次同步超過 1 小時）自動觸發撈取；
-  設定頁也可手動「立即同步」。
-- Apps Script 撈本年度全部期別發票，寫入 `CloudInvoices` 分頁，分類固定
-  「載具匯入」(CAT-EXP-8DXL-64)，狀態預設「未入帳」；依發票號碼去重並保留既有
-  入帳狀態；非本年度紀錄在每次寫入時清理。
-- 明細列表會顯示未入帳雲端發票；點擊編輯、把分類改為非「載具匯入」並儲存後，
-  寫入 Transactions 交易表，CloudInvoices 狀態切換為「已入帳」。
+- 進入 SyncPenny 服務時（已設定 URL 與同步密鑰、距上次同步超過 1 小時）
+  自動觸發；設定頁也可手動立即同步。無背景排程。
+- 撈取範圍為觸發日往前 100 天，寫入 `CloudInvoices`，分類固定
+  「載具匯入」(CAT-EXP-8DXL-64)，狀態預設「未入帳」；依發票號碼去重，
+  保留既有入帳狀態。撈取不完整（撞分頁上限或時間預算）時回傳
+  `truncated: true`，前端會提示。
+- 保留邏輯：本年度全保留；前一年度與前前年度只保留未入帳；
+  再往前無條件清除。
+- 明細列表顯示未入帳雲端發票；改分類儲存後寫入 Transactions 交易表，
+  `CloudInvoices` 狀態切換為「已入帳」。

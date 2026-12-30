@@ -24,6 +24,10 @@ const corruptedKeys = new Map<string, string>()
 export function getCorruptedStorageKeys(): string[] {
   return Array.from(corruptedKeys.keys())
 }
+/** pull 復原成功後由 App 呼叫，解除損壞凍結（備份保留供事後檢查） */
+export function clearCorruptedStorageKeys(): void {
+  corruptedKeys.clear()
+}
 function noteCorruption(key: string, raw: string | null) {
   if (!raw) return
   corruptedKeys.set(key, raw)
@@ -182,7 +186,10 @@ export function loadRecurringRules(): RecurringRule[] {
     const raw = localStorage.getItem(RECURRING_STORAGE_KEY)
     if (!raw) return []
     const parsed = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
+    if (!Array.isArray(parsed)) {
+      noteCorruption(RECURRING_STORAGE_KEY, raw)
+      return []
+    }
     return (parsed as Partial<RecurringRule>[]).map((rule) => ({
       id: rule.id || '',
       txType:
@@ -212,6 +219,7 @@ export function loadRecurringRules(): RecurringRule[] {
         rule.fee !== undefined && Number(rule.fee) > 0 ? Number(rule.fee) : undefined,
     }))
   } catch {
+    noteCorruption(RECURRING_STORAGE_KEY, localStorage.getItem(RECURRING_STORAGE_KEY))
     return []
   }
 }
@@ -244,7 +252,12 @@ export function loadSyncConfig(): SyncConfig {
   try {
     const raw = localStorage.getItem(CONFIG_STORAGE_KEY)
     if (!raw) return defaults
-    const parsed = JSON.parse(raw) as Partial<SyncConfig>
+    const parsedRaw: unknown = JSON.parse(raw)
+    if (!parsedRaw || typeof parsedRaw !== 'object' || Array.isArray(parsedRaw)) {
+      noteCorruption(CONFIG_STORAGE_KEY, raw)
+      return defaults
+    }
+    const parsed = parsedRaw as Partial<SyncConfig>
     return {
       clientId: parsed.clientId?.trim() || defaults.clientId,
       spreadsheetId: parsed.spreadsheetId?.trim() || '',
@@ -262,6 +275,7 @@ export function loadSyncConfig(): SyncConfig {
       invoiceAdminSetAt: parsed.invoiceAdminSetAt?.trim() || '',
     }
   } catch {
+    noteCorruption(CONFIG_STORAGE_KEY, localStorage.getItem(CONFIG_STORAGE_KEY))
     return defaults
   }
 }
@@ -312,14 +326,21 @@ export function setGoogleAuthHistory(value: boolean): void {
 }
 
 export function clearAllLocalData(): void {
-  localStorage.removeItem(TX_STORAGE_KEY)
-  localStorage.removeItem(ACCOUNTS_STORAGE_KEY)
-  localStorage.removeItem(CATEGORIES_STORAGE_KEY)
-  localStorage.removeItem(RECURRING_STORAGE_KEY)
-  localStorage.removeItem(CONFIG_STORAGE_KEY)
-  localStorage.removeItem(AUTH_SESSION_STORAGE_KEY)
-  localStorage.removeItem(AUTH_HISTORY_STORAGE_KEY)
-  localStorage.removeItem(CLOUD_INVOICES_STORAGE_KEY)
+  const keys = [
+    TX_STORAGE_KEY,
+    ACCOUNTS_STORAGE_KEY,
+    CATEGORIES_STORAGE_KEY,
+    RECURRING_STORAGE_KEY,
+    CONFIG_STORAGE_KEY,
+    AUTH_SESSION_STORAGE_KEY,
+    AUTH_HISTORY_STORAGE_KEY,
+    CLOUD_INVOICES_STORAGE_KEY,
+  ]
+  for (const key of keys) {
+    localStorage.removeItem(key)
+    localStorage.removeItem(`${key}_corrupt_backup`)
+  }
+  corruptedKeys.clear()
 }
 
 export function loadCloudInvoices(): CloudInvoice[] {
@@ -327,8 +348,13 @@ export function loadCloudInvoices(): CloudInvoice[] {
     const raw = localStorage.getItem(CLOUD_INVOICES_STORAGE_KEY)
     if (!raw) return []
     const parsed = JSON.parse(raw)
-    return Array.isArray(parsed) ? (parsed as CloudInvoice[]) : []
+    if (!Array.isArray(parsed)) {
+      noteCorruption(CLOUD_INVOICES_STORAGE_KEY, raw)
+      return []
+    }
+    return parsed as CloudInvoice[]
   } catch {
+    noteCorruption(CLOUD_INVOICES_STORAGE_KEY, localStorage.getItem(CLOUD_INVOICES_STORAGE_KEY))
     return []
   }
 }

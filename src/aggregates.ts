@@ -34,7 +34,11 @@ export interface AccountPairTotal {
 }
 
 export interface Aggregates {
-  /** 每個帳戶的目前餘額（期初 + 交易），轉帳以匯率換算轉入金額 */
+  /**
+   * 每個帳戶的目前餘額（期初 + 交易），轉帳以匯率換算轉入金額。
+   * 注意：虛擬帳戶的 accountBalances 是跨幣別直接相加的單一數字，不可當餘額顯示；
+   * 虛擬餘額一律用 pairTotals 依幣別分列。
+   */
   accountBalances: Map<string, number>
   /** 依幣別分開的資產/負債/淨資產（不同幣別不直接相加） */
   byCurrency: CurrencySummary[]

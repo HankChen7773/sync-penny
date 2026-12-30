@@ -29,9 +29,90 @@ function colLetter(n: number): string {
   return result
 }
 
+const GOOGLE_FETCH_TIMEOUT_MS = 30_000
+const GOOGLE_FETCH_MAX_RETRIES = 3
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
 /**
- * 整表寫入（先寫新資料、最後清尾段）：中斷時不會只剩表頭。
- * rows 含表頭列。
+ * Google API 統一入口：30 秒 timeout；429（請求被拒、未處理）所有方法重試，
+ * 5xx 只重試 GET/PUT（POST append 結果不明，重試可能重複寫入）。
+ * 指數退避 0.5s/1s/2s 加 jitter，最多重試 3 次。
+ */
+async function googleFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  const method = (init.method || 'GET').toUpperCase()
+  let lastError: unknown = null
+  for (let attempt = 0; attempt <= GOOGLE_FETCH_MAX_RETRIES; attempt++) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), GOOGLE_FETCH_TIMEOUT_MS)
+    try {
+      const res = await fetch(url, { ...init, signal: controller.signal })
+      const retryable =
+        res.status === 429 || (res.status >= 500 && (method === 'GET' || method === 'PUT'))
+      if (!retryable || attempt === GOOGLE_FETCH_MAX_RETRIES) return res
+      await res.body?.cancel().catch(() => {})
+    } catch (err) {
+      lastError = err
+      const isTimeout = err instanceof DOMException && err.name === 'AbortError'
+      if (attempt === GOOGLE_FETCH_MAX_RETRIES) {
+        throw isTimeout ? new Error('Google Sheets API 連線逾時（30 秒），請稍後再試') : err
+      }
+      // 網路錯誤/逾時：GET/PUT 可安全重試，POST 結果不明不重試
+      if (method !== 'GET' && method !== 'PUT') throw err
+    } finally {
+      clearTimeout(timer)
+    }
+    await sleep(500 * 2 ** attempt + Math.random() * 250)
+  }
+  throw lastError instanceof Error ? lastError : new Error('Google Sheets API 連線失敗')
+}
+
+/** UNFORMATTED_VALUE 回傳的數字/布林正規化為字串，維持既有解析邏輯 */
+function normalizeCell(value: unknown): string {
+  if (value === null || value === undefined) return ''
+  if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE'
+  return String(value)
+}
+function normalizeRows(values: unknown[][] | undefined): string[][] {
+  return (values ?? []).map((row) => row.map(normalizeCell))
+}
+
+/** 讀取單一範圍（UNFORMATTED_VALUE，避免顯示格式如 1,000 污染數值解析） */
+async function getValues(
+  accessToken: string,
+  spreadsheetId: string,
+  range: string,
+): Promise<string[][]> {
+  const res = await googleFetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueRenderOption=UNFORMATTED_VALUE`,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+  )
+  const data = await parseGoogleResponse<{ values?: unknown[][] }>(res)
+  return normalizeRows(data.values)
+}
+
+/** 一次讀取多個範圍（values:batchGet），回傳順序與 ranges 相同 */
+export async function batchGetValues(
+  accessToken: string,
+  spreadsheetId: string,
+  ranges: string[],
+): Promise<string[][][]> {
+  if (ranges.length === 0) return []
+  const params = new URLSearchParams({ valueRenderOption: 'UNFORMATTED_VALUE' })
+  for (const range of ranges) params.append('ranges', range)
+  const res = await googleFetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values:batchGet?${params.toString()}`,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+  )
+  const data = await parseGoogleResponse<{ valueRanges?: Array<{ values?: unknown[][] }> }>(res)
+  return ranges.map((_, i) => normalizeRows(data.valueRanges?.[i]?.values))
+}
+
+/**
+ * 整表寫入（單次 PUT，空白列補齊到舊長度）：原子完成，不留尾段幽靈列。
+ * rows 含表頭列。previousRowCount 未提供時先讀現有列數。
  */
 async function writeWholeSheet(
   accessToken: string,
@@ -39,38 +120,51 @@ async function writeWholeSheet(
   sheetName: string,
   rows: Array<Array<string | number>>,
   colCount: number,
+  previousRowCount?: number,
 ): Promise<void> {
   const lastCol = colLetter(colCount)
-  const range = `${sheetName}!A1:${lastCol}${rows.length}`
+  let oldCount = previousRowCount
+  if (oldCount === undefined) {
+    const existing = await getValues(accessToken, spreadsheetId, `${sheetName}!A1:${lastCol}`)
+    oldCount = existing.length
+  }
+  const totalRows = Math.max(rows.length, oldCount)
+  const blankRow = Array.from({ length: colCount }, () => '')
+  const padded = [
+    ...rows,
+    ...Array.from({ length: totalRows - rows.length }, () => [...blankRow]),
+  ]
+  const range = `${sheetName}!A1:${lastCol}${totalRows}`
   await parseGoogleResponse(
-    await fetch(
+    await googleFetch(
       `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=RAW`,
       {
         method: 'PUT',
         headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ range, majorDimension: 'ROWS', values: rows }),
+        body: JSON.stringify({ range, majorDimension: 'ROWS', values: padded }),
       },
-    ),
-  )
-  const tailRange = `${sheetName}!A${rows.length + 1}:${lastCol}`
-  await parseGoogleResponse(
-    await fetch(
-      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(tailRange)}:clear`,
-      { method: 'POST', headers: { Authorization: `Bearer ${accessToken}` } },
     ),
   )
 }
 
-/** 以絕對 ID 驗證試算表存在且目前帳號可存取，回傳標題；不可存取回 null */
+/** 以絕對 ID 驗證試算表存在且目前帳號可存取，回傳標題；404/403 回 null，暫時性錯誤拋錯（帶 status） */
 export async function verifySpreadsheetAccess(
   accessToken: string,
   spreadsheetId: string,
 ): Promise<{ spreadsheetId: string; spreadsheetTitle: string } | null> {
-  const res = await fetch(
+  const res = await googleFetch(
     `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}?fields=properties.title`,
     { headers: { Authorization: `Bearer ${accessToken}` } },
   )
-  if (!res.ok) return null
+  if (res.status === 404 || res.status === 403) return null
+  if (!res.ok) {
+    // 429/5xx/401 等暫時性錯誤：拋錯讓呼叫端中止重試，不可誤判為帳本不存在而誤綁/新建
+    const err = new Error(`驗證試算表存取失敗（HTTP ${res.status}），請稍後再試`) as Error & {
+      status?: number
+    }
+    err.status = res.status
+    throw err
+  }
   const data = (await res.json().catch(() => ({}))) as { properties?: { title?: string } }
   return { spreadsheetId, spreadsheetTitle: data.properties?.title || 'SyncPenny 帳本' }
 }
@@ -82,7 +176,7 @@ export async function listExistingSyncPennySpreadsheets(
   const escapedTitle = title.replace(/'/g, "\\'")
   const query = `name='${escapedTitle}' and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false`
   const url = `${DRIVE_FILES_API}?q=${encodeURIComponent(query)}&fields=files(id,name,modifiedTime)&orderBy=modifiedTime desc&pageSize=10`
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } })
+  const res = await googleFetch(url, { headers: { Authorization: `Bearer ${accessToken}` } })
   const data = await parseGoogleResponse<{
     files?: Array<{ id?: string; name?: string }>
   }>(res)
@@ -172,7 +266,7 @@ export async function findExistingSyncPennySpreadsheet(
   const query = `name='${escapedTitle}' and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false`
   const url = `${DRIVE_FILES_API}?q=${encodeURIComponent(query)}&fields=files(id,name)&orderBy=modifiedTime desc&pageSize=1`
 
-  const res = await fetch(url, {
+  const res = await googleFetch(url, {
     headers: {
       Authorization: `Bearer ${accessToken}`,
     },
@@ -270,7 +364,7 @@ export async function createSyncPennySpreadsheet(
   accounts: Account[]
   categories: CategoryItem[]
 }> {
-  const res = await fetch(SHEETS_API_BASE, {
+  const res = await googleFetch(SHEETS_API_BASE, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -323,40 +417,112 @@ export async function createSyncPennySpreadsheet(
   }
 }
 
+const ensuredTabsCache = new Map<string, Promise<boolean>>()
+
+/** 確保分頁存在（session 內快取，避免每次 pull 重複查 metadata）。回傳是否為本次新建。 */
+async function ensureSheetTabExistsInternal(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string,
+): Promise<boolean> {
+  const cacheKey = `${spreadsheetId}::${tabName}`
+  const cached = ensuredTabsCache.get(cacheKey)
+  if (cached) return cached
+  const task = (async (): Promise<boolean> => {
+    const metaRes = await googleFetch(
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}?fields=sheets.properties.title`,
+      { headers: { Authorization: `Bearer ${accessToken}` } },
+    )
+    const meta = await parseGoogleResponse<{
+      sheets?: Array<{ properties?: { title?: string } }>
+    }>(metaRes)
+    if (meta.sheets?.some((sh) => sh.properties?.title === tabName)) return false
+    const addRes = await googleFetch(
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          requests: [{ addSheet: { properties: { title: tabName } } }],
+        }),
+      },
+    )
+    await parseGoogleResponse(addRes)
+    return true
+  })()
+  ensuredTabsCache.set(cacheKey, task)
+  try {
+    return await task
+  } catch (err) {
+    ensuredTabsCache.delete(cacheKey)
+    throw err
+  }
+}
+
 export async function ensureSheetTabExists(
   accessToken: string,
   spreadsheetId: string,
   tabName: string,
 ): Promise<void> {
-  const metaRes = await fetch(
+  await ensureSheetTabExistsInternal(accessToken, spreadsheetId, tabName)
+}
+
+/**
+ * 一次確保多個分頁存在：metadata 只查一次、缺的分頁一次 batchUpdate 補齊。
+ * session 快取命中時零請求。回傳本次新建的分頁名稱集合（新建旗標只回報一次）。
+ */
+export async function ensureSheetTabsExist(
+  accessToken: string,
+  spreadsheetId: string,
+  tabNames: string[],
+): Promise<Set<string>> {
+  const created = new Set<string>()
+  const uncached: string[] = []
+  for (const tabName of tabNames) {
+    const cached = ensuredTabsCache.get(`${spreadsheetId}::${tabName}`)
+    if (!cached) {
+      uncached.push(tabName)
+    } else if (await cached) {
+      created.add(tabName)
+      ensuredTabsCache.set(`${spreadsheetId}::${tabName}`, Promise.resolve(false))
+    }
+  }
+  if (uncached.length === 0) return created
+  const metaRes = await googleFetch(
     `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}?fields=sheets.properties.title`,
-    {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    },
+    { headers: { Authorization: `Bearer ${accessToken}` } },
   )
   const meta = await parseGoogleResponse<{
     sheets?: Array<{ properties?: { title?: string } }>
   }>(metaRes)
-
-  const exists = meta.sheets?.some((s) => s.properties?.title === tabName)
-  if (exists) return
-
-  const addRes = await fetch(
-    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
+  const existingTitles = new Set((meta.sheets ?? []).map((sh) => sh.properties?.title))
+  const toCreate = uncached.filter((tabName) => !existingTitles.has(tabName))
+  if (toCreate.length > 0) {
+    const addRes = await googleFetch(
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          requests: toCreate.map((tabName) => ({
+            addSheet: { properties: { title: tabName } },
+          })),
+        }),
       },
-      body: JSON.stringify({
-        requests: [{ addSheet: { properties: { title: tabName } } }],
-      }),
-    },
-  )
-  await parseGoogleResponse(addRes)
+    )
+    await parseGoogleResponse(addRes)
+    for (const tabName of toCreate) created.add(tabName)
+  }
+  for (const tabName of uncached) {
+    ensuredTabsCache.set(`${spreadsheetId}::${tabName}`, Promise.resolve(false))
+  }
+  return created
 }
 
 export async function writeHeaderRow(
@@ -367,7 +533,7 @@ export async function writeHeaderRow(
 ): Promise<void> {
   const lastCol = headers.length <= 26 ? String.fromCharCode(64 + headers.length) : 'Z'
   const range = `${sheetName}!A1:${lastCol}1`
-  const res = await fetch(
+  const res = await googleFetch(
     `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=RAW`,
     {
       method: 'PUT',
@@ -413,24 +579,7 @@ export async function syncAccountsToSheet(
   await writeWholeSheet(accessToken, spreadsheetId, accountsSheetName, rows, ACCOUNT_HEADERS.length)
 }
 
-export async function fetchAccountsFromSheet(
-  accessToken: string,
-  spreadsheetId: string,
-  accountsSheetName: string,
-): Promise<Account[]> {
-  await ensureSheetTabExists(accessToken, spreadsheetId, accountsSheetName)
-  const range = `${accountsSheetName}!A2:J`
-  const res = await fetch(
-    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
-    {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    },
-  )
-
-  const data = await parseGoogleResponse<{ values?: string[][] }>(res)
-  const rows = data.values ?? []
+function parseAccounts(rows: string[][]): Account[] {
   if (rows.length === 0) return []
 
   const isTypeMarker = (val?: string) =>
@@ -489,6 +638,15 @@ export async function fetchAccountsFromSheet(
     })
 }
 
+export async function fetchAccountsFromSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  accountsSheetName: string,
+): Promise<Account[]> {
+  await ensureSheetTabExists(accessToken, spreadsheetId, accountsSheetName)
+  return parseAccounts(await getValues(accessToken, spreadsheetId, `${accountsSheetName}!A2:J`))
+}
+
 function transactionToRow(tx: Transaction): Array<string | number> {
   const isTransfer = tx.type === 'transfer'
   return [
@@ -520,19 +678,14 @@ export async function appendTransactionsToSheet(
   if (transactions.length === 0) return
 
   // 冪等：append 前查遠端既有 ID，已存在的不重複寫入（回應遺失重試不雙計）
-  const idRes = await fetch(
-    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`${sheetName}!A2:A`)}`,
-    { headers: { Authorization: `Bearer ${accessToken}` } },
-  )
-  const idData = await parseGoogleResponse<{ values?: string[][] }>(idRes)
-  const existingIds = new Set((idData.values ?? []).map((r) => r[0]))
+  const existingIds = new Set((await getValues(accessToken, spreadsheetId, `${sheetName}!A2:A`)).map((r) => r[0]))
   const fresh = transactions.filter((t) => !existingIds.has(t.id))
   if (fresh.length === 0) return
 
   const range = `${sheetName}!A:P`
   const values = fresh.map(transactionToRow)
 
-  const res = await fetch(
+  const res = await googleFetch(
     `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
     {
       method: 'POST',
@@ -551,49 +704,56 @@ export async function appendTransactionsToSheet(
   await parseGoogleResponse(res)
 }
 
+/**
+ * 批次更新交易：ID 欄只讀一次、values:batchUpdate 一次寫入。
+ * 回傳與 txs 等長的 boolean 陣列（false = 遠端找不到該 ID）。
+ */
+export async function updateTransactionsInSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  sheetName: string,
+  txs: Transaction[],
+): Promise<boolean[]> {
+  if (txs.length === 0) return []
+  const rows = await getValues(accessToken, spreadsheetId, `${sheetName}!A2:A`)
+  const rowById = new Map<string, number>()
+  rows.forEach((r, i) => {
+    if (r[0] && !rowById.has(r[0])) rowById.set(r[0], i + 2)
+  })
+  const results = txs.map((tx) => rowById.has(tx.id))
+  const updates = txs
+    .filter((tx) => rowById.has(tx.id))
+    .map((tx) => ({
+      range: `${sheetName}!A${rowById.get(tx.id)}:P${rowById.get(tx.id)}`,
+      majorDimension: 'ROWS',
+      values: [transactionToRow(tx)],
+    }))
+  if (updates.length > 0) {
+    await parseGoogleResponse(
+      await googleFetch(
+        `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ valueInputOption: 'RAW', data: updates }),
+        },
+      ),
+    )
+  }
+  return results
+}
+
 export async function updateTransactionInSheet(
   accessToken: string,
   spreadsheetId: string,
   sheetName: string,
   tx: Transaction,
 ): Promise<boolean> {
-  const idRange = `${sheetName}!A2:A`
-  const res = await fetch(
-    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(idRange)}`,
-    {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    },
-  )
-  const data = await parseGoogleResponse<{ values?: string[][] }>(res)
-  const rows = data.values ?? []
-  const rowIndex = rows.findIndex((r) => r[0] === tx.id)
-  if (rowIndex === -1) return false
-
-  const rowNumber = rowIndex + 2
-  const updateRange = `${sheetName}!A${rowNumber}:P${rowNumber}`
-  const values = [transactionToRow(tx)]
-
-  await parseGoogleResponse(
-    await fetch(
-      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(updateRange)}?valueInputOption=RAW`,
-      {
-        method: 'PUT',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          range: updateRange,
-          majorDimension: 'ROWS',
-          values,
-        }),
-      },
-    ),
-  )
-
-  return true
+  const [ok] = await updateTransactionsInSheet(accessToken, spreadsheetId, sheetName, [tx])
+  return ok
 }
 
 /** 依 ID 刪除試算表中的交易列（可一次刪多筆，例如轉帳連同手續費） */
@@ -604,20 +764,14 @@ export async function deleteTransactionsFromSheet(
   txIds: string[],
 ): Promise<number> {
   if (txIds.length === 0) return 0
-  const idRange = `${sheetName}!A2:A`
-  const res = await fetch(
-    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(idRange)}`,
-    { headers: { Authorization: `Bearer ${accessToken}` } },
-  )
-  const data = await parseGoogleResponse<{ values?: string[][] }>(res)
-  const rows = data.values ?? []
+  const rows = await getValues(accessToken, spreadsheetId, `${sheetName}!A2:A`)
   const rowNumbers = rows
     .map((r, i) => (txIds.includes(r[0]) ? i + 2 : -1))
     .filter((n) => n > 0)
     .sort((a, b) => b - a)
   if (rowNumbers.length === 0) return 0
 
-  const metaRes = await fetch(
+  const metaRes = await googleFetch(
     `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}?fields=sheets(properties(title,sheetId))`,
     { headers: { Authorization: `Bearer ${accessToken}` } },
   )
@@ -629,7 +783,7 @@ export async function deleteTransactionsFromSheet(
   if (sheetId === undefined) throw new Error(`找不到分頁「${sheetName}」`)
 
   await parseGoogleResponse(
-    await fetch(`${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`, {
+    await googleFetch(`${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -652,23 +806,7 @@ export async function deleteTransactionsFromSheet(
   return rowNumbers.length
 }
 
-export async function fetchTransactionsFromSheet(
-  accessToken: string,
-  spreadsheetId: string,
-  sheetName: string,
-): Promise<Transaction[]> {
-  const range = `${sheetName}!A2:P`
-  const res = await fetch(
-    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
-    {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    },
-  )
-
-  const data = await parseGoogleResponse<{ values?: string[][] }>(res)
-  const rows = data.values ?? []
+function parseTransactions(rows: string[][]): Transaction[] {
 
   return rows
     .filter((row) => row.length >= 5)
@@ -708,6 +846,14 @@ export async function fetchTransactionsFromSheet(
     })
 }
 
+export async function fetchTransactionsFromSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  sheetName: string,
+): Promise<Transaction[]> {
+  return parseTransactions(await getValues(accessToken, spreadsheetId, `${sheetName}!A2:P`))
+}
+
 export async function syncCategoriesToSheet(
   accessToken: string,
   spreadsheetId: string,
@@ -731,24 +877,7 @@ export async function syncCategoriesToSheet(
   await writeWholeSheet(accessToken, spreadsheetId, categoriesSheetName, rows, CATEGORY_HEADERS.length)
 }
 
-export async function fetchCategoriesFromSheet(
-  accessToken: string,
-  spreadsheetId: string,
-  categoriesSheetName: string,
-): Promise<CategoryItem[]> {
-  await ensureSheetTabExists(accessToken, spreadsheetId, categoriesSheetName)
-  const range = `${categoriesSheetName}!A2:F`
-  const res = await fetch(
-    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
-    {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    },
-  )
-
-  const data = await parseGoogleResponse<{ values?: string[][] }>(res)
-  const rows = data.values ?? []
+function parseCategories(rows: string[][]): CategoryItem[] {
   if (rows.length === 0) return []
 
   const isTxTypeMarker = (val?: string) =>
@@ -781,6 +910,15 @@ export async function fetchCategoriesFromSheet(
     })
 }
 
+export async function fetchCategoriesFromSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  categoriesSheetName: string,
+): Promise<CategoryItem[]> {
+  await ensureSheetTabExists(accessToken, spreadsheetId, categoriesSheetName)
+  return parseCategories(await getValues(accessToken, spreadsheetId, `${categoriesSheetName}!A2:F`))
+}
+
 export async function renameCategoryInTransactionsSheet(
   accessToken: string,
   spreadsheetId: string,
@@ -789,17 +927,7 @@ export async function renameCategoryInTransactionsSheet(
   oldName: string,
   newName: string,
 ): Promise<number> {
-  const range = `${sheetName}!C2:D`
-  const res = await fetch(
-    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
-    {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    },
-  )
-  const data = await parseGoogleResponse<{ values?: string[][] }>(res)
-  const rows = data.values ?? []
+  const rows = await getValues(accessToken, spreadsheetId, `${sheetName}!C2:D`)
 
   const matchesType = (rawType: string | undefined): boolean => {
     if (txType === 'income') return rawType === '收入' || rawType === 'income'
@@ -821,7 +949,7 @@ export async function renameCategoryInTransactionsSheet(
   if (updates.length === 0) return 0
 
   await parseGoogleResponse(
-    await fetch(
+    await googleFetch(
       `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`,
       {
         method: 'POST',
@@ -872,25 +1000,7 @@ export async function syncRecurringToSheet(
 }
 
 
-export async function fetchRecurringFromSheet(
-  accessToken: string,
-  spreadsheetId: string,
-  recurringSheetName: string,
-): Promise<RecurringRule[]> {
-  await ensureSheetTabExists(accessToken, spreadsheetId, recurringSheetName)
-  await writeHeaderRow(accessToken, spreadsheetId, recurringSheetName, RECURRING_HEADERS)
-  const range = `${recurringSheetName}!A2:N`
-  const res = await fetch(
-    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
-    {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    },
-  )
-
-  const data = await parseGoogleResponse<{ values?: string[][] }>(res)
-  const rows = data.values ?? []
+function parseRecurring(rows: string[][]): RecurringRule[] {
   if (rows.length === 0) return []
 
   return rows
@@ -927,6 +1037,23 @@ export async function fetchRecurringFromSheet(
         fee: row[13] !== undefined && Number(row[13]) > 0 ? Number(row[13]) : undefined,
       }
     })
+}
+
+export async function fetchRecurringFromSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  recurringSheetName: string,
+): Promise<RecurringRule[]> {
+  const recurringTabCreated = await ensureSheetTabExistsInternal(
+    accessToken,
+    spreadsheetId,
+    recurringSheetName,
+  )
+  if (recurringTabCreated) {
+    await writeHeaderRow(accessToken, spreadsheetId, recurringSheetName, RECURRING_HEADERS)
+    ensuredTabsCache.set(`${spreadsheetId}::${recurringSheetName}`, Promise.resolve(false))
+  }
+  return parseRecurring(await getValues(accessToken, spreadsheetId, `${recurringSheetName}!A2:N`))
 }
 
 /**
@@ -1027,19 +1154,8 @@ function cloudInvoiceToRow(inv: CloudInvoice): Array<string | number> {
   ]
 }
 
-export async function fetchCloudInvoicesFromSheet(
-  accessToken: string,
-  spreadsheetId: string,
-  sheetName: string,
-): Promise<CloudInvoice[]> {
-  await ensureSheetTabExists(accessToken, spreadsheetId, sheetName)
-  const range = `${sheetName}!A2:T`
-  const res = await fetch(
-    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
-    { headers: { Authorization: `Bearer ${accessToken}` } },
-  )
-  const data = await parseGoogleResponse<{ values?: string[][] }>(res)
-  return (data.values ?? [])
+function parseCloudInvoices(rows: string[][]): CloudInvoice[] {
+  return rows
     .filter((row) => row[0])
     .map((row): CloudInvoice => ({
       invoiceNumber: row[0] || '',
@@ -1065,24 +1181,28 @@ export async function fetchCloudInvoicesFromSheet(
     }))
 }
 
+export async function fetchCloudInvoicesFromSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  sheetName: string,
+): Promise<CloudInvoice[]> {
+  await ensureSheetTabExists(accessToken, spreadsheetId, sheetName)
+  return parseCloudInvoices(await getValues(accessToken, spreadsheetId, `${sheetName}!A2:T`))
+}
+
 export async function updateCloudInvoiceInSheet(
   accessToken: string,
   spreadsheetId: string,
   sheetName: string,
   inv: CloudInvoice,
 ): Promise<boolean> {
-  const idRange = `${sheetName}!A2:A`
-  const res = await fetch(
-    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(idRange)}`,
-    { headers: { Authorization: `Bearer ${accessToken}` } },
-  )
-  const data = await parseGoogleResponse<{ values?: string[][] }>(res)
-  const rowIndex = (data.values ?? []).findIndex((r) => r[0] === inv.invoiceNumber)
+  const idRows = await getValues(accessToken, spreadsheetId, `${sheetName}!A2:A`)
+  const rowIndex = idRows.findIndex((r) => r[0] === inv.invoiceNumber)
   if (rowIndex === -1) return false
   const rowNumber = rowIndex + 2
   const updateRange = `${sheetName}!A${rowNumber}:T${rowNumber}`
   await parseGoogleResponse(
-    await fetch(
+    await googleFetch(
       `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(updateRange)}?valueInputOption=RAW`,
       {
         method: 'PUT',
@@ -1097,20 +1217,24 @@ export async function updateCloudInvoiceInSheet(
 export const APP_CONFIG_TAB = 'AppConfig'
 export const APP_CONFIG_HEADERS = ['設定鍵', '設定值']
 
-/** 讀取 AppConfig 分頁的鍵值設定（分頁不存在或讀取失敗回傳空物件）。 */
+/**
+ * 讀取 AppConfig 分頁的鍵值設定。
+ * 讀取失敗（配額/網路/分頁不存在）直接拋錯，不回空物件——
+ * 避免呼叫端把失敗當「沒有設定」而整表覆寫清掉其他鍵。
+ * 分頁存在但無資料列時回傳 {}。
+ */
 export async function fetchAppConfigFromSheet(
   accessToken: string,
   spreadsheetId: string,
 ): Promise<Record<string, string>> {
-  const range = `${APP_CONFIG_TAB}!A2:B100`
-  const res = await fetch(
-    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
-    { headers: { Authorization: `Bearer ${accessToken}` } },
+  return parseAppConfigRows(
+    await getValues(accessToken, spreadsheetId, `${APP_CONFIG_TAB}!A2:B100`),
   )
-  if (!res.ok) return {}
-  const data = (await res.json().catch(() => ({}))) as { values?: string[][] }
+}
+
+function parseAppConfigRows(rows: string[][]): Record<string, string> {
   const result: Record<string, string> = {}
-  for (const row of data.values ?? []) {
+  for (const row of rows) {
     if (row[0]) result[row[0]] = row[1] || ''
   }
   return result
@@ -1127,4 +1251,66 @@ export async function syncAppConfigToSheet(
   const merged = { ...existing, ...entries }
   const rows = Object.entries(merged).map(([key, value]) => [key, value])
   await writeWholeSheet(accessToken, spreadsheetId, APP_CONFIG_TAB, [APP_CONFIG_HEADERS, ...rows], 2)
+}
+
+export interface SheetTabNames {
+  sheetName: string
+  accountsSheetName: string
+  categoriesSheetName: string
+  recurringSheetName: string
+  summarySheetName: string
+  cloudInvoicesSheetName: string
+}
+
+export interface PulledSheetData {
+  transactions: Transaction[]
+  accounts: Account[]
+  categories: CategoryItem[]
+  recurring: RecurringRule[]
+  summaryRows: string[][]
+  cloudInvoices: CloudInvoice[]
+  appConfig: Record<string, string>
+}
+
+/**
+ * pull 專用：先確保七個分頁存在（session 快取、缺頁一次補齊），
+ * 再以單一 values:batchGet 讀回全部範圍，解析結果與個別 fetch 相同。
+ * 任一請求失敗整體拋錯（不回部分資料），呼叫端不做 merge。
+ */
+export async function fetchAllSheetData(
+  accessToken: string,
+  spreadsheetId: string,
+  names: SheetTabNames,
+): Promise<PulledSheetData> {
+  const created = await ensureSheetTabsExist(accessToken, spreadsheetId, [
+    names.sheetName,
+    names.accountsSheetName,
+    names.categoriesSheetName,
+    names.recurringSheetName,
+    names.summarySheetName,
+    names.cloudInvoicesSheetName,
+    APP_CONFIG_TAB,
+  ])
+  if (created.has(names.recurringSheetName)) {
+    await writeHeaderRow(accessToken, spreadsheetId, names.recurringSheetName, RECURRING_HEADERS)
+  }
+  const [txRows, accountRows, categoryRows, recurringRows, summaryRows, invoiceRows, appConfigRows] =
+    await batchGetValues(accessToken, spreadsheetId, [
+      `${names.sheetName}!A2:P`,
+      `${names.accountsSheetName}!A2:J`,
+      `${names.categoriesSheetName}!A2:F`,
+      `${names.recurringSheetName}!A2:N`,
+      `${names.summarySheetName}!A1:H`,
+      `${names.cloudInvoicesSheetName}!A2:T`,
+      `${APP_CONFIG_TAB}!A2:B100`,
+    ])
+  return {
+    transactions: parseTransactions(txRows),
+    accounts: parseAccounts(accountRows),
+    categories: parseCategories(categoryRows),
+    recurring: parseRecurring(recurringRows),
+    summaryRows,
+    cloudInvoices: parseCloudInvoices(invoiceRows),
+    appConfig: parseAppConfigRows(appConfigRows),
+  }
 }

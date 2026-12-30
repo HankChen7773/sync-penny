@@ -1,10 +1,13 @@
 /**
  * SyncPenny 雲端發票同步（Google Apps Script，綁定在 SyncPenny 帳本試算表）
  *
- * 設定步驟見同資料夾 README.md。金鑰放在「專案設定 → 指令碼屬性」：
+ * 完整設定步驟見 repo 根目錄 README.md「雲端發票完整設定步驟」。
+ * 金鑰放在「專案設定 → 指令碼屬性」：
  *   INVOICE_MCP_KEY  = 發票存摺 App 產生的 inv_ 開頭金鑰
- *   TRIGGER_TOKEN    = 同步密鑰（只能觸發 sync，與 SyncPenny 設定頁填的一致）
- *   ADMIN_TOKEN      = 管理密鑰（換金鑰/換同步密鑰用，不存裝置、使用者保管）
+ *   TRIGGER_TOKEN    = 同步密鑰（只能觸發 sync 與 status 查詢，存裝置自動使用；
+ *                      首次啟用時以手建的初始同步密鑰授權寫入管理密鑰，之後即被置換）
+ *   ADMIN_TOKEN      = 管理密鑰（換發票金鑰/換同步密鑰/換管理密鑰用，不存裝置、使用者保管）
+ *   SPREADSHEET_ID   = 獨立專案（非綁定試算表）時必填，帳本試算表 ID
  *
  * 前端進入服務時 POST { token, action: 'sync' } 觸發：
  *   撈觸發日往前 100 天發票 → 寫入 CloudInvoices 分頁（分類固定載具匯入）
@@ -27,59 +30,71 @@ function doPost(e) {
   if (['sync', 'status', 'setKey', 'setSyncToken', 'setAdminToken'].indexOf(action) === -1) {
     return jsonOut({ ok: false, error: 'unknown action' });
   }
+
+  // 認證在取 lock 之前完成，失敗不佔鎖；status 只查狀態，完全不取 lock
+  if (authLockedOut()) {
+    return jsonOut({ ok: false, error: 'unauthorized' });
+  }
+  var adminToken = props.getProperty('ADMIN_TOKEN');
+  var authorized;
+  if (action === 'status') {
+    // 同步密鑰或管理密鑰授權，只回傳設定狀態布林值，不回傳任何密鑰內容
+    authorized =
+      tokenMatches(body.token, props.getProperty('TRIGGER_TOKEN')) ||
+      tokenMatches(body.adminToken, adminToken);
+  } else if (action === 'sync') {
+    authorized = tokenMatches(body.token, props.getProperty('TRIGGER_TOKEN'));
+  } else {
+    // 高權限動作一律要管理密鑰；ADMIN_TOKEN 未設定時（首次啟用）以舊同步密鑰授權設定
+    authorized = adminToken
+      ? tokenMatches(body.adminToken, adminToken)
+      : action === 'setAdminToken' && tokenMatches(body.token, props.getProperty('TRIGGER_TOKEN'));
+  }
+  if (!authorized) {
+    recordAuthFailure();
+    // 統一錯誤訊息，不洩漏管理密鑰是否已設定
+    return jsonOut({ ok: false, error: 'unauthorized' });
+  }
+  clearAuthFailures();
+
+  if (action === 'status') {
+    return jsonOut({
+      ok: true,
+      adminSet: Boolean(adminToken),
+      keySet: Boolean(props.getProperty('INVOICE_MCP_KEY')),
+    });
+  }
+
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) {
     return jsonOut({ ok: false, error: '同步進行中，請稍後再試' });
   }
   try {
-    if (action === 'status') {
-      // 同步密鑰或管理密鑰授權，只回傳設定狀態布林值，不回傳任何密鑰內容
-      var statusAuthorized =
-        checkToken(body.token, props.getProperty('TRIGGER_TOKEN')) ||
-        checkToken(body.adminToken, props.getProperty('ADMIN_TOKEN'));
-      if (!statusAuthorized) {
-        return jsonOut({ ok: false, error: 'unauthorized' });
-      }
+    if (action === 'sync') {
+      var result = syncCloudInvoices();
       return jsonOut({
         ok: true,
-        adminSet: Boolean(props.getProperty('ADMIN_TOKEN')),
-        keySet: Boolean(props.getProperty('INVOICE_MCP_KEY')),
+        added: result.added,
+        total: result.total,
+        removed: result.removed,
+        truncated: result.truncated,
       });
     }
-    if (action === 'sync') {
-      if (!checkToken(body.token, props.getProperty('TRIGGER_TOKEN'))) {
-        return jsonOut({ ok: false, error: 'unauthorized' });
+    if (action === 'setAdminToken' || action === 'setSyncToken') {
+      // 先 trim 再檢查長度，避免空白灌水繞過
+      var newToken = String(body.newToken || '').trim();
+      if (newToken.length < 24) {
+        return jsonOut({ ok: false, error: '密鑰長度不足' });
       }
-      var result = syncCloudInvoices();
-      return jsonOut({ ok: true, added: result.added, total: result.total, removed: result.removed });
+      props.setProperty(action === 'setAdminToken' ? 'ADMIN_TOKEN' : 'TRIGGER_TOKEN', newToken);
+      return jsonOut({ ok: true, message: '密鑰已更新' });
     }
-    // 高權限動作一律要管理密鑰；ADMIN_TOKEN 未設定時（首次啟用）以舊同步密鑰授權設定
-    var adminToken = props.getProperty('ADMIN_TOKEN');
-    var authorized = adminToken
-      ? checkToken(body.adminToken, adminToken)
-      : action === 'setAdminToken' && checkToken(body.token, props.getProperty('TRIGGER_TOKEN'));
-    if (!authorized) {
-      return jsonOut({ ok: false, error: adminToken ? '管理密鑰不正確' : '尚未設定管理密鑰' });
-    }
-    if (action === 'setAdminToken') {
-      if (!body.newToken || String(body.newToken).length < 24) {
-        return jsonOut({ ok: false, error: '管理密鑰長度不足' });
-      }
-      props.setProperty('ADMIN_TOKEN', String(body.newToken).trim());
-      return jsonOut({ ok: true, message: '管理密鑰已更新' });
-    }
-    if (action === 'setSyncToken') {
-      if (!body.newToken || String(body.newToken).length < 24) {
-        return jsonOut({ ok: false, error: '同步密鑰長度不足' });
-      }
-      props.setProperty('TRIGGER_TOKEN', String(body.newToken).trim());
-      return jsonOut({ ok: true, message: '同步密鑰已更新' });
-    }
-    // setKey
-    if (!body.key || String(body.key).indexOf('inv_') !== 0) {
+    // setKey：先 trim 再檢查格式
+    var newKey = String(body.key || '').trim();
+    if (newKey.indexOf('inv_') !== 0) {
       return jsonOut({ ok: false, error: '金鑰格式不正確（應為 inv_ 開頭）' });
     }
-    props.setProperty('INVOICE_MCP_KEY', String(body.key).trim());
+    props.setProperty('INVOICE_MCP_KEY', newKey);
     return jsonOut({ ok: true, message: '金鑰已更新' });
   } catch (err) {
     return jsonOut({ ok: false, error: String(err && err.message ? err.message : err) });
@@ -88,15 +103,48 @@ function doPost(e) {
   }
 }
 
-/** 密鑰比對：失敗計數延遲，防短密鑰猜測 */
-function checkToken(provided, expected) {
+/** 密鑰純比對（不計數、不延遲；計數由 doPost 統一處理，一次請求只計一次） */
+function tokenMatches(provided, expected) {
   if (!provided || !expected) return false;
-  if (String(provided) === String(expected)) return true;
-  var cache = CacheService.getScriptCache();
-  var fails = Number(cache.get('auth_fails') || 0) + 1;
-  cache.put('auth_fails', String(fails), 600);
-  Utilities.sleep(Math.min(5000, fails * 500));
-  return false;
+  return String(provided) === String(expected);
+}
+
+/*
+ * 認證失敗計數：10 分鐘窗口內失敗達 10 次即鎖定，窗口內後續請求直接拒絕
+ * （不睡覺佔執行緒、也不延長窗口，攻擊者無法靠持續失敗永久鎖死）。
+ * 成功即清計數。窗口以首次失敗時間起算，存 CacheService。
+ */
+var AUTH_FAIL_LIMIT = 10;
+var AUTH_FAIL_WINDOW_SEC = 600;
+
+function readAuthFailures() {
+  var raw = CacheService.getScriptCache().get('auth_fails');
+  if (!raw) return null;
+  try {
+    var parsed = JSON.parse(raw);
+    if (Date.now() - parsed.t >= AUTH_FAIL_WINDOW_SEC * 1000) return null;
+    return parsed;
+  } catch (e) {
+    return null;
+  }
+}
+
+function authLockedOut() {
+  var fails = readAuthFailures();
+  return Boolean(fails && fails.n >= AUTH_FAIL_LIMIT);
+}
+
+function recordAuthFailure() {
+  var fails = readAuthFailures() || { n: 0, t: Date.now() };
+  fails.n += 1;
+  var remainingSec = AUTH_FAIL_WINDOW_SEC - Math.floor((Date.now() - fails.t) / 1000);
+  if (remainingSec > 0) {
+    CacheService.getScriptCache().put('auth_fails', JSON.stringify(fails), remainingSec);
+  }
+}
+
+function clearAuthFailures() {
+  CacheService.getScriptCache().remove('auth_fails');
 }
 
 /** 文字欄位防公式注入：= + - @ 開頭加前置單引號，Sheets 視為純文字 */
@@ -118,7 +166,7 @@ function syncCloudInvoices() {
   if (!key) throw new Error('尚未設定 INVOICE_MCP_KEY（專案設定 → 指令碼屬性）');
 
   var now = new Date();
-  var year = now.getFullYear();
+  var year = Number(Utilities.formatDate(now, 'Asia/Taipei', 'yyyy'));
   // 撈取區間：觸發日往前 100 天
   var cutoff = new Date(now.getTime() - 100 * 24 * 60 * 60 * 1000);
   var cutoffStr = Utilities.formatDate(cutoff, 'Asia/Taipei', 'yyyy-MM-dd');
@@ -135,19 +183,22 @@ function syncCloudInvoices() {
 
   var session = mcpInitialize(key);
   var fetched = [];
+  var truncated = false;
   for (var p = 0; p < periods.length; p++) {
     var page = 1;
     var totalPages = 1;
     do {
-      // 時間預算：超過 4.5 分鐘停止繼續撈，用已撈到的部分完成寫入
-      if (Date.now() - startMs > 270000) break;
+      // 時間預算：超過 3.5 分鐘停止繼續撈（留餘裕給寫入），用已撈到的部分完成寫入並標記不完整
+      if (Date.now() - startMs > 210000) { truncated = true; break; }
       var data = mcpCallTool(key, session, 'list_invoices', { period: periods[p], page: page });
       var invoices = extractInvoices(data);
       for (var i = 0; i < invoices.length; i++) {
         var inv = normalizeInvoice(invoices[i], periods[p]);
         if (inv.date && inv.date >= cutoffStr) fetched.push(inv);
       }
-      totalPages = Math.min(extractTotalPages(data), 50);
+      var rawTotalPages = extractTotalPages(data);
+      if (rawTotalPages > 50) truncated = true;
+      totalPages = Math.min(rawTotalPages, 50);
       page++;
     } while (page <= totalPages);
   }
@@ -163,15 +214,16 @@ function syncCloudInvoices() {
     if (!inv.invoiceNumber) return;
     if (byNumber[inv.invoiceNumber]) {
       var row = byNumber[inv.invoiceNumber];
-      row[12] = inv.prizeStatus;
+      row[12] = safeText(inv.prizeStatus);
       row[13] = inv.prizeAmount;
       if (row[14] !== '已入帳') row[18] = safeText(buildNote(inv));
       row[19] = fetchedAt;
     } else {
       byNumber[inv.invoiceNumber] = [
-        inv.invoiceNumber, inv.date, inv.time, inv.period, CATEGORY_ID, CATEGORY_NAME,
-        inv.amount, inv.currency, safeText(inv.sellerTaxId), safeText(inv.sellerName),
-        safeText(inv.sellerCategory), safeText(inv.items), inv.prizeStatus, inv.prizeAmount,
+        safeText(inv.invoiceNumber), safeText(inv.date), safeText(inv.time), safeText(inv.period),
+        CATEGORY_ID, CATEGORY_NAME,
+        inv.amount, safeText(inv.currency), safeText(inv.sellerTaxId), safeText(inv.sellerName),
+        safeText(inv.sellerCategory), safeText(inv.items), safeText(inv.prizeStatus), inv.prizeAmount,
         '未入帳', '', '', '', safeText(buildNote(inv)), fetchedAt,
       ];
       added++;
@@ -190,15 +242,27 @@ function syncCloudInvoices() {
   var removed = rows.length - kept.length;
   kept.sort(function (a, b) { return String(b[1]).localeCompare(String(a[1])); });
 
+  // 既有列重寫前文字欄位一律 safeText：setValues 會重新解析字串，
+  // 上次被單引號擋下的 = 開頭內容讀回時引號已不在值裡，不重擋第二次就變公式
+  kept.forEach(function (row) {
+    for (var c = 0; c < HEADERS.length; c++) {
+      if (c !== 6 && c !== 13) row[c] = safeText(row[c]); // 6=金額、13=中獎金額為數值欄
+    }
+  });
+
   // 先寫新資料、最後清尾段：中斷不會只剩表頭
   var allRows = [HEADERS].concat(kept);
+  // 文字欄位設純文字格式，避免 = 開頭變公式、統編前導零遺失、時間被轉時間值
+  [[1, 6], [8, 6], [15, 6]].forEach(function (span) {
+    sheet.getRange(1, span[0], allRows.length, span[1]).setNumberFormat('@');
+  });
   sheet.getRange(1, 1, allRows.length, HEADERS.length).setValues(allRows);
   var lastRow = sheet.getLastRow();
   if (lastRow > allRows.length) {
     sheet.getRange(allRows.length + 1, 1, lastRow - allRows.length, HEADERS.length)
       .clearContent();
   }
-  return { added: added, total: kept.length, removed: removed };
+  return { added: added, total: kept.length, removed: removed, truncated: truncated };
 }
 
 function formatQty(qty) {
@@ -233,9 +297,15 @@ function readExisting(sheet) {
   return sheet.getRange(2, 1, last - 1, HEADERS.length).getValues()
     .filter(function (row) { return row[0]; })
     .map(function (row) {
-      // 日期欄若被 Sheets 轉成 Date 物件，還原為 yyyy-MM-dd
+      // 日期/時間欄若被 Sheets 轉成 Date 物件，還原為文字格式，避免重寫時格式漂移
       if (row[1] instanceof Date) {
         row[1] = Utilities.formatDate(row[1], 'Asia/Taipei', 'yyyy-MM-dd');
+      }
+      if (row[2] instanceof Date) {
+        row[2] = Utilities.formatDate(row[2], 'Asia/Taipei', 'HH:mm:ss');
+      }
+      if (row[19] instanceof Date) {
+        row[19] = Utilities.formatDate(row[19], 'Asia/Taipei', 'yyyy-MM-dd HH:mm:ss');
       }
       return row;
     });
@@ -331,13 +401,20 @@ function pick(obj, names) {
 }
 
 function extractInvoices(data) {
-  if (!data) return [];
   if (Array.isArray(data)) return data;
-  var candidates = ['invoices', 'items', 'list', 'data', 'records', 'results'];
-  for (var i = 0; i < candidates.length; i++) {
-    if (Array.isArray(data[candidates[i]])) return data[candidates[i]];
+  if (data && typeof data === 'object') {
+    var candidates = ['invoices', 'items', 'list', 'data', 'records', 'results'];
+    for (var i = 0; i < candidates.length; i++) {
+      if (Array.isArray(data[candidates[i]])) return data[candidates[i]];
+    }
+    // 有分頁/總數等已知欄位但無清單欄位：視為合法 0 筆
+    if (data.paging || data.total_pages !== undefined || data.total !== undefined || data.count !== undefined) {
+      return [];
+    }
   }
-  return [];
+  // 結構認不出（MCP 改格式、回純文字等）：拋錯而非回空陣列，
+  // 避免「同步成功 0 筆」假象下保留清理照跑、舊列被清
+  throw new Error('MCP 回傳格式無法辨識，已中止同步（未寫入、未清理）');
 }
 
 function extractTotalPages(data) {
