@@ -876,13 +876,27 @@ const isForeignToForeignTransfer = (
     return set
   }, [transactions])
 
+  const unpostedInvoiceDateSet = useMemo(() => {
+    const set = new Set<string>()
+    for (const inv of cloudInvoices) {
+      if (!inv.posted && inv.date) set.add(inv.date)
+    }
+    return set
+  }, [cloudInvoices])
+
   const monthDays = useMemo(() => {
     const [yStr, mStr] = listMonth.split('-')
     const year = Number(yStr) || 2026
     const month = Number(mStr) || 1
     const daysCount = new Date(year, month, 0).getDate()
     const weekdays = ['日', '一', '二', '三', '四', '五', '六']
-    const days: Array<{ dateStr: string; dayNum: number; weekday: string; hasTx: boolean }> = []
+    const days: Array<{
+      dateStr: string
+      dayNum: number
+      weekday: string
+      hasTx: boolean
+      hasUnpostedInvoice: boolean
+    }> = []
     for (let d = 1; d <= daysCount; d += 1) {
       const dd = String(d).padStart(2, '0')
       const dateStr = `${listMonth}-${dd}`
@@ -892,10 +906,11 @@ const isForeignToForeignTransfer = (
         dayNum: d,
         weekday: wd,
         hasTx: txDateSet.has(dateStr),
+        hasUnpostedInvoice: unpostedInvoiceDateSet.has(dateStr),
       })
     }
     return days
-  }, [listMonth, txDateSet])
+  }, [listMonth, txDateSet, unpostedInvoiceDateSet])
 
   const shiftListMonth = (delta: number) => {
     const [yStr, mStr] = listMonth.split('-')
@@ -3729,7 +3744,7 @@ const isForeignToForeignTransfer = (
                     key={d.dateStr}
                     ref={isTodayCell ? todayDayBtnRef : undefined}
                     type="button"
-                    className={`cw-day-cell ${isActive ? 'active' : ''} ${d.hasTx ? 'has-tx' : 'no-tx'}`}
+                    className={`cw-day-cell ${isActive ? 'active' : ''} ${d.hasTx ? 'has-tx' : 'no-tx'} ${d.hasUnpostedInvoice ? 'has-unposted-invoice' : ''}`}
                     onClick={() => setListFilterDate(isActive ? '' : d.dateStr)}
                   >
                     <span className="cw-day-week">{d.weekday}</span>

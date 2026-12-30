@@ -1935,3 +1935,12 @@ button.status-pill {
   cursor: pointer;
   font-family: inherit;
 }
+
+/* 日期條：當天有未入帳載具發票時邊框黃色系 */
+.cw-day-cell.has-unposted-invoice {
+  border: 1.5px solid rgba(250, 204, 21, 0.85);
+}
+.cw-day-cell.active.has-unposted-invoice {
+  border-color: rgba(250, 204, 21, 0.95);
+  box-shadow: 0 0 0 1px rgba(250, 204, 21, 0.45), 0 4px 12px rgba(14, 165, 233, 0.35);
+}
