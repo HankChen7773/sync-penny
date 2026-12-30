@@ -5949,7 +5949,7 @@ const isForeignToForeignTransfer = (
             const label = !hasChange
               ? '無變更'
               : missingOriginal
-                ? '請輸入原管理密鑰'
+                ? '儲存'
                 : invalidFormat
                   ? '欄位格式不正確'
                   : !ready
