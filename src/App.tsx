@@ -5935,17 +5935,17 @@ const isForeignToForeignTransfer = (
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                  <h2 className="card-title" style={{ marginBottom: 0 }}>雲端發票同步</h2>
                   <button
                     type="button"
                     className="icon-btn"
-                    style={{ width: '26px', height: '26px', minWidth: '26px' }}
+                    style={{ width: '26px', height: '26px', minWidth: '26px', border: 'none', background: 'transparent' }}
                     title="雲端發票設定步驟"
                     aria-label="雲端發票設定步驟"
                     onClick={() => setShowInvoiceGuide(true)}
                   >
                     <InfoIcon />
                   </button>
+                  <h2 className="card-title" style={{ marginBottom: 0 }}>雲端發票同步</h2>
                   {config.invoiceLastSyncAt && (
                     <span className="badge last-sync-badge">
                       上次同步 {formatTaipeiDateTime(new Date(config.invoiceLastSyncAt)).slice(5, 16)}
