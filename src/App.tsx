@@ -1037,8 +1037,8 @@ const isForeignToForeignTransfer = (
               (req) =>
                 (req.recipientId === config.familyMemberId &&
                   (req.status === 'pending' || req.status === 'processing')) ||
-                // 發出方要看到被拒絕的通知，確認後可刪除
-                (req.senderId === config.familyMemberId && req.status === 'rejected'),
+                // 發出方持續看到自己發出的通知與狀態（只有被拒絕可刪除、不可取消撤回）
+                req.senderId === config.familyMemberId,
             )
             .map((req) => ({
               id: `FAMILYREQ::${req.requestId}`,
@@ -3555,6 +3555,13 @@ const isForeignToForeignTransfer = (
           // 入帳前即時重讀狀態，防發出人同時取消
           const latest = await fetchFamilyRequest(activeSession.accessToken, familySheetId, requestId)
           if (!latest) throw new Error('找不到這筆通知，可能已被清理')
+          if (latest.senderId === configRef.current.familyMemberId) {
+            throw new Error(
+              latest.status === 'rejected'
+                ? '這筆通知已拒絕，確認後可刪除'
+                : '這是你發出的通知，發出後不可撤回或修改',
+            )
+          }
           if (latest.status === 'cancelled') throw new Error('發出人已取消這筆通知，無法入帳')
           if (latest.status === 'rejected') throw new Error('這筆通知已拒絕，發出方確認後可刪除')
           if (latest.status === 'accepted') throw new Error('這筆通知已入帳')
@@ -4573,10 +4580,20 @@ const isForeignToForeignTransfer = (
                                 <span className="badge pending">雲端發票未入帳</span>
                               ) : tx.id.startsWith('FAMILYREQ::') ? (
                                 <span className="badge pending">
-                                  {familyRequests.find((r) => r.requestId === tx.relatedId)?.status ===
-                                  'rejected'
-                                    ? '家人通知已拒絕'
-                                    : '家人通知未入帳'}
+                                  {(() => {
+                                    const r = familyRequests.find((x) => x.requestId === tx.relatedId)
+                                    if (!r) return '家人通知未入帳'
+                                    if (r.senderId === config.familyMemberId) {
+                                      return {
+                                        pending: '家人通知待處理',
+                                        processing: '家人通知入帳中',
+                                        accepted: '家人通知已入帳',
+                                        rejected: '家人通知已拒絕',
+                                        cancelled: '家人通知已取消',
+                                      }[r.status]
+                                    }
+                                    return '家人通知未入帳'
+                                  })()}
                                 </span>
                               ) : (
                                 !tx.synced && <span className="badge pending">待同步</span>
@@ -4612,8 +4629,8 @@ const isForeignToForeignTransfer = (
                               {(() => {
                                 const r = familyRequests.find((x) => x.requestId === tx.relatedId)
                                 if (!r) return ''
-                                return r.status === 'rejected'
-                                  ? `${r.recipientName} 已拒絕`
+                                return r.senderId === config.familyMemberId
+                                  ? `通知 ${r.recipientName}`
                                   : `${r.senderName} 通知`
                               })()}
                             </div>
@@ -6092,6 +6109,8 @@ const isForeignToForeignTransfer = (
                 </button>
               )}
             {editingTx.id.startsWith('FAMILYREQ::') &&
+              familyRequests.find((r) => r.requestId === editingTx.relatedId)?.senderId !==
+                config.familyMemberId &&
               familyRequests.find((r) => r.requestId === editingTx.relatedId)?.status !==
                 'rejected' && (
               <button
