@@ -2752,9 +2752,9 @@ const isForeignToForeignTransfer = (
     return () => window.clearTimeout(timer)
   })
 
-  // 打開設定頁時去家庭共享表抓最新成員與通知（不受 1 小時節流、背景不跳 toast）
+  // 打開明細頁或設定頁時抓家人通知（1 小時節流、背景不跳 toast）；手動同步按鈕才強制
   useEffect(() => {
-    if (tab === 'settings') void triggerFamilySync(true, true)
+    if (tab === 'settings' || tab === 'list') void triggerFamilySync(false, true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab])
 
@@ -4416,9 +4416,14 @@ const isForeignToForeignTransfer = (
                       : '重新同步'
                   }
                   disabled={busy}
-                  onClick={() =>
-                    pendingTransactions.length > 0 ? syncPendingToGoogle() : pullFromSheet(false)
-                  }
+                  onClick={() => {
+                    // 明細頁同步 icon：手動觸發，帳本同步後強制抓家人通知（不受節流）
+                    void (async () => {
+                      if (pendingTransactions.length > 0) await syncPendingToGoogle()
+                      else await pullFromSheet(false)
+                      await triggerFamilySync(true)
+                    })()
+                  }}
                 >
                   {pendingTransactions.length > 0 && (
                     <span className="sync-pending-count">{pendingTransactions.length}</span>
