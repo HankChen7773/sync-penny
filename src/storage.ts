@@ -1,4 +1,5 @@
 import { createDefaultAccounts, createDefaultCategories } from './id'
+import { BigDataCache, createIndexedDbAdapter } from './lib/idb-cache'
 import {
   type Account,
   type AccountType,
@@ -22,6 +23,34 @@ const AUTH_HISTORY_STORAGE_KEY = 'sync_penny_has_auth_v1'
 const CLOUD_INVOICES_STORAGE_KEY = 'sync_penny_cloud_invoices_v1'
 const FAMILY_STORAGE_KEY = 'sync_penny_family_v1'
 
+/** 大資料快取走 IndexedDB（避開 localStorage 約 5MB 上限）；設定/密鑰仍留 localStorage */
+const BIG_DATA_KEYS = [
+  TX_STORAGE_KEY,
+  ACCOUNTS_STORAGE_KEY,
+  CATEGORIES_STORAGE_KEY,
+  RECURRING_STORAGE_KEY,
+  CLOUD_INVOICES_STORAGE_KEY,
+  FAMILY_STORAGE_KEY,
+]
+const bigCache = new BigDataCache(BIG_DATA_KEYS, {
+  getItem: (key) => localStorage.getItem(key),
+  setItem: (key, value) => localStorage.setItem(key, value),
+  removeItem: (key) => localStorage.removeItem(key),
+})
+
+/** App 啟動時呼叫：載入 IndexedDB 快取並遷移舊 localStorage 大資料 */
+export async function initStorage(): Promise<void> {
+  await bigCache.init(createIndexedDbAdapter())
+}
+
+export function getStorageMode(): string {
+  return bigCache.mode
+}
+
+export async function flushStorage(): Promise<void> {
+  await bigCache.flush()
+}
+
 /** 本機資料損壞紀錄：key -> 原始字串（已另存備份），供 App 警告並停止自動 push */
 const corruptedKeys = new Map<string, string>()
 export function getCorruptedStorageKeys(): string[] {
@@ -44,6 +73,7 @@ function noteCorruption(key: string, raw: string | null) {
 let storageErrorHandler: ((message: string) => void) | null = null
 export function setStorageErrorHandler(handler: ((message: string) => void) | null) {
   storageErrorHandler = handler
+  bigCache.setErrorHandler(handler)
 }
 function safeSetItem(key: string, value: string) {
   try {
@@ -58,7 +88,7 @@ export const DEFAULT_GOOGLE_CLIENT_ID =
 
 export function loadTransactions(): Transaction[] {
   try {
-    const raw = localStorage.getItem(TX_STORAGE_KEY)
+    const raw = bigCache.getRaw(TX_STORAGE_KEY)
     if (!raw) return []
     const parsed = JSON.parse(raw)
     if (!Array.isArray(parsed)) {
@@ -101,18 +131,18 @@ export function loadTransactions(): Transaction[] {
           : undefined,
     }))
   } catch {
-    noteCorruption(TX_STORAGE_KEY, localStorage.getItem(TX_STORAGE_KEY))
+    noteCorruption(TX_STORAGE_KEY, bigCache.getRaw(TX_STORAGE_KEY))
     return []
   }
 }
 
 export function saveTransactions(transactions: Transaction[]): void {
-  safeSetItem(TX_STORAGE_KEY, JSON.stringify(transactions))
+  bigCache.setRaw(TX_STORAGE_KEY, JSON.stringify(transactions))
 }
 
 export function loadAccounts(): Account[] {
   try {
-    const raw = localStorage.getItem(ACCOUNTS_STORAGE_KEY)
+    const raw = bigCache.getRaw(ACCOUNTS_STORAGE_KEY)
     if (!raw) return createDefaultAccounts()
     const parsed = JSON.parse(raw)
     if (!Array.isArray(parsed) || parsed.length === 0) {
@@ -143,18 +173,18 @@ export function loadAccounts(): Account[] {
       }
     })
   } catch {
-    noteCorruption(ACCOUNTS_STORAGE_KEY, localStorage.getItem(ACCOUNTS_STORAGE_KEY))
+    noteCorruption(ACCOUNTS_STORAGE_KEY, bigCache.getRaw(ACCOUNTS_STORAGE_KEY))
     return createDefaultAccounts()
   }
 }
 
 export function saveAccounts(accounts: Account[]): void {
-  safeSetItem(ACCOUNTS_STORAGE_KEY, JSON.stringify(accounts))
+  bigCache.setRaw(ACCOUNTS_STORAGE_KEY, JSON.stringify(accounts))
 }
 
 export function loadCategories(): CategoryItem[] {
   try {
-    const raw = localStorage.getItem(CATEGORIES_STORAGE_KEY)
+    const raw = bigCache.getRaw(CATEGORIES_STORAGE_KEY)
     if (!raw) return createDefaultCategories()
     const parsed = JSON.parse(raw)
     if (!Array.isArray(parsed) || parsed.length === 0) {
@@ -175,18 +205,18 @@ export function loadCategories(): CategoryItem[] {
       sortOrder: Number(cat.sortOrder) || idx + 1,
     }))
   } catch {
-    noteCorruption(CATEGORIES_STORAGE_KEY, localStorage.getItem(CATEGORIES_STORAGE_KEY))
+    noteCorruption(CATEGORIES_STORAGE_KEY, bigCache.getRaw(CATEGORIES_STORAGE_KEY))
     return createDefaultCategories()
   }
 }
 
 export function saveCategories(categories: CategoryItem[]): void {
-  safeSetItem(CATEGORIES_STORAGE_KEY, JSON.stringify(categories))
+  bigCache.setRaw(CATEGORIES_STORAGE_KEY, JSON.stringify(categories))
 }
 
 export function loadRecurringRules(): RecurringRule[] {
   try {
-    const raw = localStorage.getItem(RECURRING_STORAGE_KEY)
+    const raw = bigCache.getRaw(RECURRING_STORAGE_KEY)
     if (!raw) return []
     const parsed = JSON.parse(raw)
     if (!Array.isArray(parsed)) {
@@ -222,13 +252,13 @@ export function loadRecurringRules(): RecurringRule[] {
         rule.fee !== undefined && Number(rule.fee) > 0 ? Number(rule.fee) : undefined,
     }))
   } catch {
-    noteCorruption(RECURRING_STORAGE_KEY, localStorage.getItem(RECURRING_STORAGE_KEY))
+    noteCorruption(RECURRING_STORAGE_KEY, bigCache.getRaw(RECURRING_STORAGE_KEY))
     return []
   }
 }
 
 export function saveRecurringRules(rules: RecurringRule[]): void {
-  safeSetItem(RECURRING_STORAGE_KEY, JSON.stringify(rules))
+  bigCache.setRaw(RECURRING_STORAGE_KEY, JSON.stringify(rules))
 }
 
 export function loadSyncConfig(): SyncConfig {
@@ -341,17 +371,8 @@ export function setGoogleAuthHistory(value: boolean): void {
 }
 
 export function clearAllLocalData(): void {
-  const keys = [
-    TX_STORAGE_KEY,
-    ACCOUNTS_STORAGE_KEY,
-    CATEGORIES_STORAGE_KEY,
-    RECURRING_STORAGE_KEY,
-    CONFIG_STORAGE_KEY,
-    AUTH_SESSION_STORAGE_KEY,
-    AUTH_HISTORY_STORAGE_KEY,
-    CLOUD_INVOICES_STORAGE_KEY,
-    FAMILY_STORAGE_KEY,
-  ]
+  bigCache.clearAll()
+  const keys = [CONFIG_STORAGE_KEY, AUTH_SESSION_STORAGE_KEY, AUTH_HISTORY_STORAGE_KEY]
   for (const key of keys) {
     localStorage.removeItem(key)
     localStorage.removeItem(`${key}_corrupt_backup`)
@@ -361,7 +382,7 @@ export function clearAllLocalData(): void {
 
 export function loadCloudInvoices(): CloudInvoice[] {
   try {
-    const raw = localStorage.getItem(CLOUD_INVOICES_STORAGE_KEY)
+    const raw = bigCache.getRaw(CLOUD_INVOICES_STORAGE_KEY)
     if (!raw) return []
     const parsed = JSON.parse(raw)
     if (!Array.isArray(parsed)) {
@@ -370,13 +391,13 @@ export function loadCloudInvoices(): CloudInvoice[] {
     }
     return parsed as CloudInvoice[]
   } catch {
-    noteCorruption(CLOUD_INVOICES_STORAGE_KEY, localStorage.getItem(CLOUD_INVOICES_STORAGE_KEY))
+    noteCorruption(CLOUD_INVOICES_STORAGE_KEY, bigCache.getRaw(CLOUD_INVOICES_STORAGE_KEY))
     return []
   }
 }
 
 export function saveCloudInvoices(invoices: CloudInvoice[]): void {
-  safeSetItem(CLOUD_INVOICES_STORAGE_KEY, JSON.stringify(invoices))
+  bigCache.setRaw(CLOUD_INVOICES_STORAGE_KEY, JSON.stringify(invoices))
 }
 
 export interface FamilyCache {
@@ -386,7 +407,7 @@ export interface FamilyCache {
 
 export function loadFamilyCache(): FamilyCache {
   try {
-    const raw = localStorage.getItem(FAMILY_STORAGE_KEY)
+    const raw = bigCache.getRaw(FAMILY_STORAGE_KEY)
     if (!raw) return { members: [], requests: [] }
     const parsed = JSON.parse(raw) as Partial<FamilyCache>
     return {
@@ -394,13 +415,13 @@ export function loadFamilyCache(): FamilyCache {
       requests: Array.isArray(parsed.requests) ? parsed.requests : [],
     }
   } catch {
-    noteCorruption(FAMILY_STORAGE_KEY, localStorage.getItem(FAMILY_STORAGE_KEY))
+    noteCorruption(FAMILY_STORAGE_KEY, bigCache.getRaw(FAMILY_STORAGE_KEY))
     return { members: [], requests: [] }
   }
 }
 
 export function saveFamilyCache(cache: FamilyCache): void {
-  safeSetItem(FAMILY_STORAGE_KEY, JSON.stringify(cache))
+  bigCache.setRaw(FAMILY_STORAGE_KEY, JSON.stringify(cache))
 }
 
 /**

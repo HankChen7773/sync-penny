@@ -2,6 +2,13 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.tsx'
+import { initStorage } from './storage'
+
+// 先載入 IndexedDB 快取（遷移舊 localStorage 大資料）再渲染；逾時退回 localStorage 模式
+await Promise.race([
+  initStorage().catch(() => undefined),
+  new Promise((resolve) => window.setTimeout(resolve, 3000)),
+])
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
