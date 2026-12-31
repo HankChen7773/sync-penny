@@ -168,11 +168,6 @@ export default function Analysis({
   const [monthDrill, setMonthDrill] = useState('')
   const [yearDrill, setYearDrill] = useState('')
 
-  const monthOptions = useMemo(() => {
-    const set = new Set<string>([currentMonth])
-    for (const tx of transactions) if (/^\d{4}-\d{2}/.test(tx.date)) set.add(tx.date.slice(0, 7))
-    return [...set].sort().reverse()
-  }, [transactions, currentMonth])
   const yearOptions = useMemo(() => {
     const set = new Set<string>([String(now.getFullYear())])
     for (const tx of transactions) if (/^\d{4}-/.test(tx.date)) set.add(tx.date.slice(0, 4))
@@ -288,16 +283,31 @@ export default function Analysis({
         月{txType === 'expense' ? '支出' : '收入'}分類
         <select
           className="analysis-select"
-          value={month}
+          value={month.slice(0, 4)}
           onChange={(e) => {
-            setMonth(e.target.value)
+            setMonth(`${e.target.value}-${month.slice(5, 7)}`)
+            setMonthDrill('')
+          }}
+          aria-label="選擇年份"
+        >
+          {yearOptions.map((y) => (
+            <option key={y} value={y}>
+              {y} 年
+            </option>
+          ))}
+        </select>
+        <select
+          className="analysis-select"
+          value={month.slice(5, 7)}
+          onChange={(e) => {
+            setMonth(`${month.slice(0, 4)}-${e.target.value}`)
             setMonthDrill('')
           }}
           aria-label="選擇月份"
         >
-          {monthOptions.map((m) => (
+          {Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, '0')).map((m) => (
             <option key={m} value={m}>
-              {m}
+              {Number(m)} 月
             </option>
           ))}
         </select>
@@ -311,8 +321,16 @@ export default function Analysis({
       {monthDrill ? (
         <>
           <p className="helper">
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setMonthDrill('')}>
-              ← 返回全部
+            <button
+              type="button"
+              className="icon-btn analysis-back"
+              title="返回全部"
+              aria-label="返回全部"
+              onClick={() => setMonthDrill('')}
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M19 12H5M12 19l-7-7 7-7" />
+              </svg>
             </button>{' '}
             {monthDrill} 細項
           </p>
@@ -349,8 +367,16 @@ export default function Analysis({
       {yearDrill ? (
         <>
           <p className="helper">
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setYearDrill('')}>
-              ← 返回全部
+            <button
+              type="button"
+              className="icon-btn analysis-back"
+              title="返回全部"
+              aria-label="返回全部"
+              onClick={() => setYearDrill('')}
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M19 12H5M12 19l-7-7 7-7" />
+              </svg>
             </button>{' '}
             {yearDrill} 細項
           </p>

@@ -2015,3 +2015,5 @@ button.status-pill {
 .analysis-dot { width: 11px; height: 11px; border-radius: 3px; flex: 0 0 auto; }
 .analysis-legend-name { flex: 1; }
 .analysis-chart { width: 100%; height: auto; }
+
+.analysis-back { vertical-align: middle; margin-right: 4px; }
