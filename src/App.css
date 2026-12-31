@@ -563,11 +563,13 @@ input[type='date'].input {
   width: 100%;
   max-width: 480px;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 4px;
 }
 
 .nav-btn {
+  min-width: 0;
+  white-space: nowrap;
   border: none;
   background: transparent;
   padding: 6px 4px;
