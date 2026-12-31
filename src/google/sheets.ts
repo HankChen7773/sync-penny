@@ -1,5 +1,6 @@
 import { createDefaultAccounts, createDefaultCategories } from '../id'
 import { txToAmount, type Aggregates } from '../aggregates'
+import { periodBalances } from '../lib/analysis'
 import {
   type Account,
   type AccountType,
@@ -1097,6 +1098,7 @@ export async function syncSummaryToSheet(
   summarySheetName: string,
   accounts: Account[],
   aggregates: Aggregates,
+  transactions: Transaction[] = [],
 ): Promise<void> {
   await ensureSheetTabExists(accessToken, spreadsheetId, summarySheetName)
 
@@ -1169,6 +1171,29 @@ export async function syncSummaryToSheet(
       c.currency,
       c.total,
       c.count,
+    ]),
+    [],
+    // 月/年度結餘登錄：供試算表查閱與未來分年度封存依據（分析頁仍以交易現算為準）
+    ['月度結餘', '年月', '幣別', '收入', '支出', '結餘', '筆數'],
+    ...periodBalances(transactions, accounts, 'month').map((b) => [
+      '',
+      b.period,
+      b.currency,
+      b.income,
+      b.expense,
+      b.balance,
+      b.count,
+    ]),
+    [],
+    ['年度結餘', '年度', '幣別', '收入', '支出', '結餘', '筆數'],
+    ...periodBalances(transactions, accounts, 'year').map((b) => [
+      '',
+      b.period,
+      b.currency,
+      b.income,
+      b.expense,
+      b.balance,
+      b.count,
     ]),
   ]
 

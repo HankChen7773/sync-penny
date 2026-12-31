@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
 import { Calculator } from './Calculator'
+import Analysis from './Analysis'
 import { computeAggregates, txCurrency, txToAmount } from './aggregates'
 import { archiveProblems, archivedNonZeroProblems } from './lib/archive'
 import {
@@ -106,7 +107,7 @@ import {
   type TransactionType,
 } from './types'
 
-type Tab = 'list' | 'accounts' | 'categories' | 'settings'
+type Tab = 'list' | 'accounts' | 'categories' | 'analysis' | 'settings'
 
 const TX_TYPE_LABELS: Record<TransactionType, string> = {
   expense: '支出',
@@ -1324,6 +1325,7 @@ const isForeignToForeignTransfer = (
           config.summarySheetName?.trim() || 'Summary',
           accountsRef.current,
           aggregates,
+          transactionsRef.current,
         ),
       ).catch(() => {
         // 彙總表同步失敗不影響記帳，下次資料變動會再試
@@ -4289,7 +4291,9 @@ const isForeignToForeignTransfer = (
                 ? `${ACCOUNT_TYPE_LABELS[accViewType]}帳戶 (${accounts.filter((acc) => acc.type === accViewType).length})`
                 : tab === 'categories'
                   ? `${TX_TYPE_LABELS[catManageType]}分類 (${managedCategories.length})`
-                  : 'Google 帳戶設定'}
+                  : tab === 'analysis'
+                    ? '圖表分析'
+                    : 'Google 帳戶設定'}
           </span>
         </div>
         <button
@@ -6624,6 +6628,10 @@ const isForeignToForeignTransfer = (
         </div>
       )}
 
+      {tab === 'analysis' && (
+        <Analysis transactions={transactions} accounts={accounts} categories={categoriesList} />
+      )}
+
       {tab === 'settings' && (
         <>
           <section className="card">
@@ -7991,6 +7999,16 @@ const isForeignToForeignTransfer = (
               <path d="M4 6h7v7H4zM14 6h6v6h-6zM4 16h6v4H4zM14 15h6v5h-6z" />
             </svg>
             <span>分類</span>
+          </button>
+          <button
+            type="button"
+            className={`nav-btn ${tab === 'analysis' ? 'active' : ''}`}
+            onClick={() => handleSelectTab('analysis')}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />
+            </svg>
+            <span>分析</span>
           </button>
           <button
             type="button"
