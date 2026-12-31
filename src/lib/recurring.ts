@@ -26,6 +26,23 @@ export interface PlanRecurringPostingOptions {
  * 當月未到期停在前一個月；積壓超過 24 個月先補 24 個月，下次開啟續補。
  * 手動觸發規則（dayOfMonth 為 null）與暫停規則不處理。
  */
+/**
+ * 水位月份正規化：Sheet 日期格式儲存格會把 "2026-12" 存成日期序列號（46357），
+ * 讀回必須還原成 YYYY-MM，否則 nextMonthOf 算出 NaN、排程永遠不入帳。
+ */
+export function normalizeLastPostedMonth(raw: string | undefined): string {
+  const value = (raw ?? '').trim()
+  if (/^\d{4}-\d{2}/.test(value)) return value.slice(0, 7)
+  if (/^\d+(\.\d+)?$/.test(value)) {
+    const serial = Number(value)
+    if (serial >= 20000 && serial <= 80000) {
+      const d = new Date(Date.UTC(1899, 11, 30) + Math.round(serial * 86400000))
+      return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`
+    }
+  }
+  return ''
+}
+
 export function planRecurringPosting(
   rulesList: RecurringRule[],
   txList: Transaction[],
@@ -61,8 +78,9 @@ export function planRecurringPosting(
     ) {
       continue
     }
-    let postMonth = rule.lastPostedMonth ? nextMonthOf(rule.lastPostedMonth) : currentMonth
-    let processedMonth = rule.lastPostedMonth || ''
+    const watermark = normalizeLastPostedMonth(rule.lastPostedMonth)
+    let postMonth = watermark ? nextMonthOf(watermark) : currentMonth
+    let processedMonth = watermark
     for (let guard = 0; guard < 24 && postMonth <= currentMonth; guard++) {
       const scheduledDate = getScheduledDateForMonth(postMonth, rule.dayOfMonth)
       if (scheduledDate > todayStr) break

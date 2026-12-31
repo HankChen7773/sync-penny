@@ -12,7 +12,7 @@ import {
 import { feeTxId, findFeeTx, isFeeTx } from './lib/fee'
 import { formatMoney, round2 } from './lib/format'
 import { mergeRemoteTransactions } from './lib/merge'
-import { planRecurringPosting } from './lib/recurring'
+import { normalizeLastPostedMonth, planRecurringPosting } from './lib/recurring'
 import {
   FAMILY_CATEGORY,
   isNicknameTaken,
@@ -4460,6 +4460,21 @@ const isForeignToForeignTransfer = (
                     void (async () => {
                       if (pendingTransactions.length > 0) await syncPendingToGoogle()
                       else await pullFromSheet(false)
+                      // 明細同步一併檢查固定排程到期補登（pull 路徑已含，此為待同步路徑補齊）
+                      const recRes = await processDueRecurringRules(
+                        recurringRef.current,
+                        transactionsRef.current,
+                        authSession,
+                        configRef.current.spreadsheetId.trim(),
+                        configRef.current.sheetName.trim() || 'Transactions',
+                        configRef.current.recurringSheetName?.trim() || 'Recurring',
+                      )
+                      if (recRes.postedCount > 0) {
+                        showNotice({
+                          kind: 'success',
+                          text: `已自動補登 ${recRes.postedCount} 筆固定收支。`,
+                        })
+                      }
                       await triggerFamilySync(true)
                     })()
                   }}
@@ -7891,7 +7906,7 @@ const isForeignToForeignTransfer = (
                         <div className="tx-meta">({accountLabel})</div>
                         <div className="tx-meta">
                           {rule.dayOfMonth ? `每月 ${rule.dayOfMonth} 日` : '手動觸發'}
-                          {rule.lastPostedMonth ? ` · 上次入帳 ${rule.lastPostedMonth}` : ' · 尚未入帳'}
+                          {normalizeLastPostedMonth(rule.lastPostedMonth) ? ` · 上次入帳 ${normalizeLastPostedMonth(rule.lastPostedMonth)}` : ' · 尚未入帳'}
                         </div>
                         {rule.note && <div className="tx-meta tx-note-full">{rule.note}</div>}
                       </div>

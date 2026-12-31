@@ -1,6 +1,7 @@
 import { createDefaultAccounts, createDefaultCategories } from '../id'
 import { txToAmount, type Aggregates } from '../aggregates'
 import { periodBalances } from '../lib/analysis'
+import { normalizeLastPostedMonth } from '../lib/recurring'
 import {
   type Account,
   type AccountType,
@@ -1060,7 +1061,7 @@ function parseRecurring(rows: string[][]): RecurringRule[] {
         toAccountId: row[5]?.trim() || '',
         dayOfMonth: parsedDay,
         note: row[7] || '',
-        lastPostedMonth: row[8]?.trim() || '',
+        lastPostedMonth: normalizeLastPostedMonth(row[8]),
         isActive: String(row[9] ?? 'TRUE').toUpperCase() !== 'FALSE',
         exchangeRate:
           parseSheetNumber(row[10]) > 0 ? parseSheetNumber(row[10]) : undefined,

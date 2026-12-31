@@ -178,3 +178,15 @@ describe('planRecurringPosting 交易內容', () => {
     expect(plan.newTxs[0]).toMatchObject({ type: 'income', category: '月薪', currency: 'USD' })
   })
 })
+
+import { normalizeLastPostedMonth } from '../lib/recurring'
+describe('水位序列號還原', () => {
+  it('46357 還原為 2026-12，且 1/1 排程正常補登', () => {
+    expect(normalizeLastPostedMonth('46357')).toBe('2026-12')
+    expect(normalizeLastPostedMonth('2026-12-01')).toBe('2026-12')
+    const r = rule({ id: 'r-serial', dayOfMonth: 1, lastPostedMonth: '46357' })
+    const plan = planRecurringPosting([r], [], '2027-01-01', accounts, opts)
+    expect(plan.newTxs.map((t) => t.date)).toEqual(['2027-01-01'])
+    expect(plan.watermarkByRuleId.get('r-serial')).toBe('2027-01')
+  })
+})
