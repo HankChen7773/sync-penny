@@ -804,6 +804,7 @@ const isForeignToForeignTransfer = (
   const [recNote, setRecNote] = useState('')
   const recurringCheckInFlightRef = useRef(false)
   const startupRecurringDoneRef = useRef(false)
+  const lastRecurringCheckDateRef = useRef(getTodayDateString())
   const [calcTarget, setCalcTarget] = useState<'add' | 'edit' | null>(null)
   const [confirmAction, setConfirmAction] = useState<'signOut' | 'clearCache' | null>(null)
   const [editingTx, setEditingTx] = useState<Transaction | null>(null)
@@ -2753,6 +2754,40 @@ const isForeignToForeignTransfer = (
     }, 0)
     return () => window.clearTimeout(timer)
   })
+
+  // 跨日補查：App 跨午夜未重啟（背景喚回/長時間開啟）時，日期一變就重跑排程檢查
+  useEffect(() => {
+    const checkDateChanged = () => {
+      const today = getTodayDateString()
+      if (today === lastRecurringCheckDateRef.current) return
+      lastRecurringCheckDateRef.current = today
+      if (isSheetConfigured && authSession && authSession.expiresAt > Date.now()) {
+        void pullFromSheet(true)
+      } else if (!isSheetConfigured) {
+        void processDueRecurringRules(
+          recurringRef.current,
+          transactionsRef.current,
+          null,
+          '',
+          '',
+          '',
+        )
+      }
+      // 已連結但授權過期：等重新授權後的 pull 觸發補登，不在此硬跑
+    }
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') checkDateChanged()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('focus', checkDateChanged)
+    const timer = window.setInterval(checkDateChanged, 60_000)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('focus', checkDateChanged)
+      window.clearInterval(timer)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isSheetConfigured, authSession])
 
   // 打開明細頁或設定頁時抓家人通知（1 小時節流、背景不跳 toast）；手動同步按鈕才強制
   useEffect(() => {
