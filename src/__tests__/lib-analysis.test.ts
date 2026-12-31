@@ -98,3 +98,17 @@ describe('categorySeries 分類變化', () => {
     ])
   })
 })
+
+import { categoryChildShares } from '../lib/analysis'
+describe('categoryChildShares 圓餅鑽取', () => {
+  it('母分類展開子分類，母分類本身舊紀錄獨立列', () => {
+    const rows = categoryChildShares(
+      [...txs, tx({ date: '2026-12-05', category: '飲食', amount: 100 })],
+      accounts, categories, '2026-12', 'expense', 'TWD', '飲食',
+    )
+    expect(rows).toEqual([
+      { name: '午餐', total: 200, count: 1, ratio: 2 / 3 },
+      { name: '飲食（本身）', total: 100, count: 1, ratio: 1 / 3 },
+    ])
+  })
+})

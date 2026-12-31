@@ -206,3 +206,45 @@ export function categorySeries(
     .map((e) => ({ ...e, total: round2(e.total) }))
     .sort((a, b) => a.period.localeCompare(b.period))
 }
+
+/** 母分類底下子分類占比（圓餅圖鑽取）；直接記在母分類的舊紀錄列為「（母分類本身）」 */
+export function categoryChildShares(
+  transactions: Transaction[],
+  accounts: Account[],
+  categories: CategoryItem[],
+  periodPrefix: string,
+  txType: 'income' | 'expense',
+  currency: string,
+  motherName: string,
+): CategoryShare[] {
+  const byId = new Map(accounts.map((a) => [a.id, a]))
+  const mother = categories.find((c) => c.name === motherName)
+  const childNames = new Set(
+    mother ? categories.filter((c) => c.parentId === mother.id).map((c) => c.name) : [],
+  )
+  const map = new Map<string, { total: number; count: number }>()
+  let sum = 0
+  for (const tx of transactions) {
+    if (tx.type !== txType || !tx.date.startsWith(periodPrefix)) continue
+    if (txCurrency(tx, byId) !== currency) continue
+    const name = childNames.has(tx.category)
+      ? tx.category
+      : tx.category === motherName
+        ? `${motherName}（本身）`
+        : null
+    if (!name) continue
+    const entry = map.get(name) ?? { total: 0, count: 0 }
+    entry.total += tx.amount
+    entry.count += 1
+    sum += tx.amount
+    map.set(name, entry)
+  }
+  return [...map.entries()]
+    .map(([name, e]) => ({
+      name,
+      total: round2(e.total),
+      count: e.count,
+      ratio: sum > 0 ? e.total / sum : 0,
+    }))
+    .sort((a, b) => b.total - a.total)
+}

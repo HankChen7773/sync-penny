@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import {
+  categoryChildShares,
   categorySeries,
   categoryShares,
   lastMonthsTrend,
@@ -16,7 +17,7 @@ const COLORS = [
 const fmt = (n: number) =>
   n.toLocaleString('zh-TW', { maximumFractionDigits: 0 })
 
-function Donut({ shares }: { shares: CategoryShare[] }) {
+function Donut({ shares, onSelect }: { shares: CategoryShare[]; onSelect?: (name: string) => void }) {
   const r = 70
   const c = 2 * Math.PI * r
   let offset = 0
@@ -39,6 +40,8 @@ function Donut({ shares }: { shares: CategoryShare[] }) {
               strokeDasharray={`${Math.max(len - 2, 0)} ${c - len + 2}`}
               strokeDashoffset={-offset}
               transform="rotate(-90 90 90)"
+              style={onSelect ? { cursor: 'pointer' } : undefined}
+              onClick={onSelect ? () => onSelect(s.name) : undefined}
             />
           )
           offset += len
@@ -53,7 +56,11 @@ function Donut({ shares }: { shares: CategoryShare[] }) {
       </svg>
       <ul className="analysis-legend">
         {shares.map((s, i) => (
-          <li key={s.name}>
+          <li
+            key={s.name}
+            style={onSelect ? { cursor: 'pointer' } : undefined}
+            onClick={onSelect ? () => onSelect(s.name) : undefined}
+          >
             <span className="analysis-dot" style={{ background: COLORS[i % COLORS.length] }} />
             <span className="analysis-legend-name">{s.name}</span>
             <span>{fmt(s.total)}</span>
@@ -158,7 +165,20 @@ export default function Analysis({
   const [txType, setTxType] = useState<'expense' | 'income'>('expense')
   const [currency, setCurrency] = useState('TWD')
   const [categoryName, setCategoryName] = useState('')
+  const [monthDrill, setMonthDrill] = useState('')
+  const [yearDrill, setYearDrill] = useState('')
 
+  const monthOptions = useMemo(() => {
+    const set = new Set<string>([currentMonth])
+    for (const tx of transactions) if (/^\d{4}-\d{2}/.test(tx.date)) set.add(tx.date.slice(0, 7))
+    return [...set].sort().reverse()
+  }, [transactions, currentMonth])
+  const yearOptions = useMemo(() => {
+    const set = new Set<string>([String(now.getFullYear())])
+    for (const tx of transactions) if (/^\d{4}-/.test(tx.date)) set.add(tx.date.slice(0, 4))
+    return [...set].sort().reverse()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [transactions])
   const currencies = useMemo(() => {
     const set = new Set<string>(['TWD'])
     for (const a of accounts) if (a.kind === 'physical' && a.currency) set.add(a.currency)
@@ -172,6 +192,20 @@ export default function Analysis({
   const yearShares = useMemo(
     () => categoryShares(transactions, accounts, categories, year, txType, currency),
     [transactions, accounts, categories, year, txType, currency],
+  )
+  const monthChildShares = useMemo(
+    () =>
+      monthDrill
+        ? categoryChildShares(transactions, accounts, categories, month, txType, currency, monthDrill)
+        : [],
+    [transactions, accounts, categories, month, txType, currency, monthDrill],
+  )
+  const yearChildShares = useMemo(
+    () =>
+      yearDrill
+        ? categoryChildShares(transactions, accounts, categories, year, txType, currency, yearDrill)
+        : [],
+    [transactions, accounts, categories, year, txType, currency, yearDrill],
   )
   const trend = useMemo(
     () => lastMonthsTrend(transactions, accounts, currency, currentMonth, 12),
@@ -222,14 +256,14 @@ export default function Analysis({
           <button
             type="button"
             className={txType === 'expense' ? 'active expense' : ''}
-            onClick={() => setTxType('expense')}
+            onClick={() => { setTxType('expense'); setMonthDrill(''); setYearDrill('') }}
           >
             支出
           </button>
           <button
             type="button"
             className={txType === 'income' ? 'active income' : ''}
-            onClick={() => setTxType('income')}
+            onClick={() => { setTxType('income'); setMonthDrill(''); setYearDrill('') }}
           >
             收入
           </button>
@@ -252,13 +286,21 @@ export default function Analysis({
 
       <h3 className="analysis-title">
         月{txType === 'expense' ? '支出' : '收入'}分類
-        <input
-          type="month"
-          className="analysis-month"
+        <select
+          className="analysis-select"
           value={month}
-          onChange={(e) => e.target.value && setMonth(e.target.value)}
+          onChange={(e) => {
+            setMonth(e.target.value)
+            setMonthDrill('')
+          }}
           aria-label="選擇月份"
-        />
+        >
+          {monthOptions.map((m) => (
+            <option key={m} value={m}>
+              {m}
+            </option>
+          ))}
+        </select>
       </h3>
       {monthBalance && (
         <p className="helper">
@@ -266,19 +308,37 @@ export default function Analysis({
           {fmt(monthBalance.expense)}）
         </p>
       )}
-      <Donut shares={monthShares} />
+      {monthDrill ? (
+        <>
+          <p className="helper">
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setMonthDrill('')}>
+              ← 返回全部
+            </button>{' '}
+            {monthDrill} 細項
+          </p>
+          <Donut shares={monthChildShares} />
+        </>
+      ) : (
+        <Donut shares={monthShares} onSelect={setMonthDrill} />
+      )}
 
       <h3 className="analysis-title">
         年{txType === 'expense' ? '支出' : '收入'}分類
-        <input
-          type="number"
-          className="analysis-year"
+        <select
+          className="analysis-select"
           value={year}
-          min="2000"
-          max="2100"
-          onChange={(e) => e.target.value && setYear(e.target.value)}
+          onChange={(e) => {
+            setYear(e.target.value)
+            setYearDrill('')
+          }}
           aria-label="選擇年度"
-        />
+        >
+          {yearOptions.map((y) => (
+            <option key={y} value={y}>
+              {y}
+            </option>
+          ))}
+        </select>
       </h3>
       {yearBalance && (
         <p className="helper">
@@ -286,7 +346,19 @@ export default function Analysis({
           {fmt(yearBalance.expense)}）
         </p>
       )}
-      <Donut shares={yearShares} />
+      {yearDrill ? (
+        <>
+          <p className="helper">
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setYearDrill('')}>
+              ← 返回全部
+            </button>{' '}
+            {yearDrill} 細項
+          </p>
+          <Donut shares={yearChildShares} />
+        </>
+      ) : (
+        <Donut shares={yearShares} onSelect={setYearDrill} />
+      )}
 
       <h3 className="analysis-title">近 12 個月收支趨勢</h3>
       <p className="helper">綠柱收入、紅柱支出、藍線結餘</p>
