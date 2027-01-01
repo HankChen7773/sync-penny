@@ -10,6 +10,7 @@ import {
   getYesterdayDateString,
 } from './lib/date'
 import { feeTxId, findFeeTx, isFeeTx } from './lib/fee'
+import { unpostedInvoices } from './lib/invoice'
 import { formatMoney, round2 } from './lib/format'
 import { mergeRemoteTransactions } from './lib/merge'
 import { normalizeLastPostedMonth, planRecurringPosting } from './lib/recurring'
@@ -924,11 +925,11 @@ const isForeignToForeignTransfer = (
   // 載具未入帳：日期外框黃色；家人通知未入帳：星期幾文字黃色，兩者分開標示
   const unpostedInvoiceDateSet = useMemo(() => {
     const set = new Set<string>()
-    for (const inv of cloudInvoices) {
-      if (!inv.posted && inv.date) set.add(inv.date)
+    for (const inv of unpostedInvoices(cloudInvoices, transactions)) {
+      if (inv.date) set.add(inv.date)
     }
     return set
-  }, [cloudInvoices])
+  }, [cloudInvoices, transactions])
 
   const familyNoticeDateSet = useMemo(() => {
     const set = new Set<string>()
@@ -1010,8 +1011,7 @@ const isForeignToForeignTransfer = (
 
   const cloudInvoicePseudoTxs = useMemo<Transaction[]>(
     () =>
-      cloudInvoices
-        .filter((inv) => !inv.posted)
+      unpostedInvoices(cloudInvoices, transactions)
         .map((inv) => ({
           id: `CLOUDINV::${inv.invoiceNumber}`,
           date: inv.date,
@@ -1028,7 +1028,7 @@ const isForeignToForeignTransfer = (
           synced: true,
           currency: inv.currency || 'TWD',
         })),
-    [cloudInvoices, accounts],
+    [cloudInvoices, accounts, transactions],
   )
 
   const familyPseudoTxs = useMemo<Transaction[]>(

@@ -244,6 +244,16 @@ function syncCloudInvoices() {
     }
   });
 
+  // 跨年復活防護：前一年度已入帳列被保留邏輯清掉後，下次同步會被重新撈回成未入帳。
+  // 寫入前先對照交易表 relatedId，已入帳者直接標已入帳，保留邏輯再清掉，不會顯示未入帳。
+  var postedNumbers = readPostedInvoiceNumbers(sheet);
+  Object.keys(byNumber).forEach(function (k) {
+    if (postedNumbers[k]) {
+      byNumber[k][14] = '已入帳';
+      if (!byNumber[k][15]) byNumber[k][15] = postedNumbers[k];
+    }
+  });
+
   // 保留邏輯：本年度全留；前一/前前年度已入帳清除、未入帳保留；更早無條件清除
   var rows = Object.keys(byNumber).map(function (k) { return byNumber[k]; });
   var kept = rows.filter(function (row) {
@@ -475,3 +485,18 @@ function normalizeInvoice(raw, period) {
 }
 
 
+
+
+/** 讀交易表已入帳發票號碼 -> 交易ID（relatedId 欄 J、交易ID 欄 A） */
+function readPostedInvoiceNumbers(invoiceSheet) {
+  var result = {};
+  var ss = invoiceSheet.getParent();
+  var txSheet = ss.getSheetByName('Transactions');
+  if (!txSheet || txSheet.getLastRow() < 2) return result;
+  var values = txSheet.getRange(2, 1, txSheet.getLastRow() - 1, 10).getValues();
+  values.forEach(function (row) {
+    var relatedId = String(row[9] || '').trim();
+    if (relatedId) result[relatedId] = String(row[0] || '');
+  });
+  return result;
+}
