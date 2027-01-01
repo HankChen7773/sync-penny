@@ -2017,3 +2017,10 @@ button.status-pill {
 .analysis-chart { width: 100%; height: auto; }
 
 .analysis-back { vertical-align: middle; margin-right: 4px; }
+
+.recurring-edit-modal { overflow-y: auto; }
+.recurring-edit-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.recurring-edit-actions {
+  position: sticky; bottom: -18px; padding: 12px 0 2px;
+  background: linear-gradient(transparent, #0f172a 35%);
+}

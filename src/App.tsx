@@ -7649,7 +7649,7 @@ const isForeignToForeignTransfer = (
 
             {showAddRecurringForm && (
               <div className="modal-backdrop" role="dialog" aria-modal="true" style={{ zIndex: 80 }}>
-                <div className="sheet-modal detail-sheet-modal">
+                <div className="sheet-modal recurring-edit-modal">
               <form
                 onSubmit={handleSaveRecurringRule}
                 style={{
@@ -7658,8 +7658,23 @@ const isForeignToForeignTransfer = (
                   gap: '10px',
                 }}
               >
-                <div style={{ fontSize: '0.84rem', fontWeight: 700, color: '#cbd5e1' }}>
-                  {editingRecurringId ? '編輯固定收支規則' : '新增固定收支規則'}
+                <div className="recurring-edit-header">
+                  <div style={{ fontSize: '0.84rem', fontWeight: 700, color: '#cbd5e1' }}>
+                    {editingRecurringId ? '編輯固定收支規則' : '新增固定收支規則'}
+                  </div>
+                  <button
+                    type="button"
+                    className="sheet-close-btn"
+                    aria-label="關閉"
+                    onClick={() =>
+                      confirmDiscardAndClose('固定收支規則', () => {
+                        resetRecurringForm()
+                        setShowAddRecurringForm(false)
+                      }, recurringFormValue() !== recurringSnapshotRef.current)
+                    }
+                  >
+                    ✕
+                  </button>
                 </div>
                 <div className="segmented">
                   {(['expense', 'income', 'transfer'] as TransactionType[]).map((t) => (
@@ -7820,7 +7835,7 @@ const isForeignToForeignTransfer = (
                   ></textarea>
                 </div>
 
-                <div className="row-2">
+                <div className="row-2 recurring-edit-actions">
                   <button
                     type="button"
                     className="btn btn-secondary"
